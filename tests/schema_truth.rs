@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -217,32 +216,6 @@ fn variant_types(v: &Map<String, Value>) -> Vec<String> {
     panic!("action variant type must use const/enum, got: {t}");
 }
 
-fn collect_required(schema: &Value, into: &mut Vec<BTreeSet<String>>) {
-    match schema {
-        Value::Object(o) => {
-            if let Some(req) = o.get("required").and_then(|r| r.as_array()) {
-                into.push(
-                    req.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect(),
-                );
-            }
-            for (k, v) in o {
-                if k == "required" {
-                    continue;
-                }
-                collect_required(v, into);
-            }
-        }
-        Value::Array(a) => {
-            for v in a {
-                collect_required(v, into);
-            }
-        }
-        _ => {}
-    }
-}
-
 #[test]
 fn every_tool_carries_truthful_annotations() {
     let tools = list_tools();
@@ -355,22 +328,26 @@ fn window_action_enum_with_move_resize_conditionals() {
         ["close", "focus", "maximize", "minimize", "move", "resize", "restore", "topmost"],
         "window.action must enumerate the 8 runtime actions"
     );
-    let mut reqs = Vec::new();
-    collect_required(&Value::Object(schema.clone()), &mut reqs);
-    let has_xy = reqs.iter().any(|r| {
-        r.contains("x") && r.contains("y") && !r.contains("width") && !r.contains("height")
-    });
-    let has_wh = reqs
-        .iter()
-        .any(|r| r.contains("width") && r.contains("height"));
+    // Root combinators are rejected by MCP 2026-07-28 clients: the move and
+    // resize conditions live in the description, and the handler enforces them.
+    let desc = t
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
     assert!(
-        has_xy,
-        "window schema must conditionally require x,y for move, got: {reqs:?}"
+        desc.contains("move requires x and y"),
+        "window description must state the move condition, got: {desc}"
     );
     assert!(
-        has_wh,
-        "window schema must conditionally require width,height for resize, got: {reqs:?}"
+        desc.contains("resize requires width and height"),
+        "window description must state the resize condition, got: {desc}"
     );
+    for key in ["x", "y", "width", "height"] {
+        assert!(
+            schema["properties"].get(key).is_some(),
+            "window schema must keep the {key} argument"
+        );
+    }
 }
 
 #[test]
@@ -440,20 +417,22 @@ fn elements_schema_requires_a_target() {
     let tools = list_tools();
     let t = tool(&tools, "elements");
     let schema = input_schema(t);
-    let any = schema
-        .get("anyOf")
-        .and_then(|v| v.as_array())
-        .expect("elements must carry anyOf title/hw");
-    let mut reqs = Vec::new();
-    collect_required(&Value::Array(any.clone()), &mut reqs);
+    // The root anyOf is illegal on modern function-calling schemas; the
+    // requirement is stated in the description and enforced by the handler.
+    let desc = t
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
     assert!(
-        reqs.iter().any(|r| r.contains("title")),
-        "elements must accept title, got: {reqs:?}"
+        desc.contains("One of title, hwnd or target is required"),
+        "elements description must state the target requirement, got: {desc}"
     );
-    assert!(
-        reqs.iter().any(|r| r.contains("hwnd")),
-        "elements must accept hwnd, got: {reqs:?}"
-    );
+    for key in ["title", "hwnd", "target"] {
+        assert!(
+            schema["properties"].get(key).is_some(),
+            "elements must keep the {key} argument"
+        );
+    }
     assert_eq!(
         schema["properties"]["detail"].get("type"),
         Some(&Value::from("boolean")),

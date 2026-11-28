@@ -971,7 +971,12 @@ fn handle_fast<W: Write>(
             false
         }
         "ping" => write_result(sink, &id, "{}").is_err(),
-        "skills/list" => write_result(sink, &id, &crate::skills::list_skills_result()).is_err(),
+        "skills/list" => write_result(
+            sink,
+            &id,
+            &with_result_type(&crate::skills::list_skills_result()),
+        )
+        .is_err(),
         "skills/get" => {
             let uri = v
                 .get("params")
@@ -979,9 +984,12 @@ fn handle_fast<W: Write>(
                 .and_then(|x| x.as_str())
                 .unwrap_or("");
             match crate::skills::get_skill_result(uri) {
-                Some(r) => write_result(sink, &id, &r).is_err(),
+                Some(r) => write_result(sink, &id, &with_result_type(&r)).is_err(),
                 None => write_error(sink, &id, -32602, "Unknown skill uri").is_err(),
             }
+        }
+        "resources/list" => {
+            write_result(sink, &id, &crate::skills::list_resources_result()).is_err()
         }
         "resources/read" => {
             let uri = v

@@ -95,6 +95,12 @@ jobs:
       - name: test (blocking; display-dependent tests filtered)
         if: steps.scope.outputs.code == 'true'
         run: cargo test --release --locked -- --skip shot::tests::live_
+      - name: conformance (MCP protocol revision 2026-07-28)
+        if: steps.scope.outputs.code == 'true'
+        shell: bash
+        run: |
+          cargo build --release --locked
+          node scripts/mcp-conformance.mjs --bin target/release/puppet.exe
       - name: Scope
         if: always()
         shell: bash
