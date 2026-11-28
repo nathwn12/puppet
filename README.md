@@ -90,7 +90,7 @@ puppet serves any MCP client that speaks stdio. The launcher needs Node 22.14 or
 No flag serves MCP over stdio. The launcher also takes `--doctor`, `--print-manifest`, `--version` and `--help`.
 
 | Variable | Default | Effect |
-|---|---|---|
+| --- | --- | --- |
 | `PUPPET_ENGINE_CACHE` | the engine's own leaf under the per-user cache | Absolute cache directory for the pinned binary. |
 | `PUPPET_UIA_TIMEOUT_MS` | `5000` | Deadline for one bounded UIA operation, clamped to 50..120000. |
 | `PUPPET_CAPTURE_TIMEOUT_MS` | `10000` | Deadline for one `PrintWindow` capture, clamped to 50..120000. |

@@ -18,6 +18,7 @@ records only how the agreement applies locally.
 The gate is report-only locally. Strict mode is earned per repository after a
 clean report and is run here as part of the local check. Link checking is not
 part of the Node gate.
+
 - This repository already had CI. .github/workflows/docs-report.yml is a separate
   pull-request-only report workflow using pinned offline lychee v2.2.0 with
   fail: false. It does not run the strict gate.

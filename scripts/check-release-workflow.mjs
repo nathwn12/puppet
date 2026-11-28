@@ -143,8 +143,9 @@ check("manifest-asserts-present", () => {
   for (const f of ["Cargo.toml", "npm/package.json", "npm/engine-manifest.json"]) {
     need(raw.includes(f), `the version assert does not check ${f}`);
   }
-  need(/\$ver\s*=\s*"\$\{\{ steps\.derive\.outputs\.version \}\}"/.test(raw), "the version assert does not read the derived version");
-  return "Cargo.toml + npm/package.json + npm/engine-manifest.json asserted against the derivation";
+  need(/DERIVED_VERSION:\s*\$\{\{ steps\.derive\.outputs\.version \}\}/.test(raw), "the version assert does not lift the derived version into env");
+  need(/\$ver\s*=\s*\$env:DERIVED_VERSION/.test(raw), "the version assert does not read the lifted derived version");
+  return "Cargo.toml + npm/package.json + npm/engine-manifest.json asserted against the derivation, version lifted through env";
 });
 
 check("changelog-after-test", () => {
