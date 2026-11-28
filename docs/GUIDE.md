@@ -70,7 +70,7 @@ called, `SetCursorPos` / `SetForegroundWindow` / `BringWindowToTop` /
 instead of an "unexpected keyword" error.
 
 | Verb | Result |
-|---|---|
+| --- | --- |
 | `invoke`, `toggle`, expand/collapse, `scroll` with `element`, `click`/`down`/`up`/`drag`/`scroll` with coords on a locked target | posted (`PostMessage`) or UIA pattern |
 | plain `type`, `key`, `hotkey` on a locked target | posted `WM_CHAR` / `WM_KEYDOWN` / `WM_SYSKEYDOWN` (verified by default, see below) |
 | `delivery:"sendinput"` or any call with `allow_foreground:true` | refused with `no_foreground_policy`, never acted on |
@@ -103,7 +103,7 @@ message coordinates are signed 16-bit, so anything outside `-32768..32767` is re
 ### Caps
 
 | Limit | Value |
-|---|---|
+| --- | --- |
 | Screenshot edge | 8192 px (`bad_region` past it) |
 | `wait_for` `stable` region edge | 4096 px |
 | `elements` entries per page | 200 |
@@ -122,7 +122,7 @@ gets `-32603 Server busy` immediately — it is refused, not queued.
 ### Launcher flags (`puppet-mcp`)
 
 | Flag | Default | Effect |
-|---|---|---|
+| --- | --- | --- |
 | *(no args)* | — | Provision the pinned server on the first run, then serve MCP over stdio. |
 | `--doctor` | off | Print the launcher version, pinned manifest, resolved engine path, parsed engine version and whether they match; perform no fetch; exit 0. |
 | `--print-manifest` | off | Alias for `--doctor`. |
@@ -132,14 +132,14 @@ gets `-32603 Server busy` immediately — it is refused, not queued.
 ### Server flags (`puppet.exe`)
 
 | Flag | Default | Effect |
-|---|---|---|
+| --- | --- | --- |
 | *(no args)* | — | Serve MCP over stdio. This is what an MCP client uses. |
 | `--version`, `-V` | off | Print `puppet <version> (<git sha>)` and exit 0 before any Win32 call or the stdio pump. |
 
 ### Environment variables
 
 | Variable | Default | Effect |
-|---|---|---|
+| --- | --- | --- |
 | `PUPPET_ENGINE_CACHE` | `%LOCALAPPDATA%\puppet\engine\<serverVersion>-<bundleSha8>` | Absolute directory for the engine cache. A value that already names an engine leaf (`<semver>-<sha8>`) is used as-is, so a stale pin is refused by the version gate instead of being provisioned past. |
 | `PUPPET_ENGINE_BUNDLE` | unset | Names a local zip to verify and extract instead of downloading. Pre-publish diagnostics only — size and sha256 are still checked. |
 | `PUPPET_MCP_ALLOW_NON_WINDOWS` | unset | `1` bypasses the Windows-only **launcher** gate for diagnostics. The server still runs on Windows x64 only. |
@@ -168,7 +168,7 @@ Capture for a vision model. Read-only: never activates, raises, restores or move
 pointer.
 
 | Argument | Default | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `target` | `null` | Selector object or string; wins over `window`. |
 | `display` | `-1` | `-1` whole virtual desktop, `0..N` one monitor (out of range → `bad_display`). |
 | `window` | `null` | Selector for a side-effect-free window capture; wins over `display`. |
@@ -189,7 +189,7 @@ The map carries `source{x,y,w,h,kind}`, `scale`, `monitors{count,origin,virtual,
 full-frame only (`max channel < 8`), never partial or stale. Map
 image pixels back with:
 
-```
+```text
 screen_x = source.x + round((img_x + 0.5) * source.w / image.w)   // same for y
 ```
 
@@ -217,7 +217,7 @@ report exactly which pixels moved. Read-only: no activation, no input. Errors
 never raise.
 
 | Argument | Default | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `base` | required | `{path:"<png>"}` (absolute .png path, decoded as-is) or a capture target (`{target\|window, display, region}` with the screenshot selector grammar; captured side-effect-free at native pixels). |
 | `next` | required | Same shape as `base`. |
 | `threshold` | `0` | Per-channel tolerance 0..255; only tolerance there is. |
@@ -249,7 +249,7 @@ when identical there is no image block and `bbox` is `null`.
 Read-only. No positional arguments; nothing is touched.
 
 | Argument | Default | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `include_app_ids` | `false` | Add `appId` per window from the AppUserModelID property store (a string, or `null` when absent). Opt-in because that read is a per-window COM call. |
 
 **Returns** `{ windows: [{ hwnd, pid, exe, title, class, rect, dwm_rect, client_rect,
@@ -265,7 +265,7 @@ minimized, maximized, foreground, cloaked, visible, dpi, elevated, appId? }] }`.
 ### `window`
 
 | Argument | Default | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `action` | required | `focus`, `move`, `resize`, `minimize`, `maximize`, `restore`, `close`, `topmost`. |
 | `target` | `null` | Selector; wins over `title`/`hwnd`. |
 | `title` | `null` | Selector string; the same target lock as `target` (`{titleContains}`), revalidated before the action. |
@@ -292,7 +292,7 @@ Burst tool — one MCP round-trip runs an ordered batch. Full action list and or
 [the `do` burst](#the-do-burst).
 
 | Argument | Default | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `actions` | required | Array of action objects, run in order. At most 256 actions. |
 | `target` | `null` | Selector locking one window for the whole call. |
 | `dry_run` | `false` | Validate and report; inject nothing. |
@@ -341,7 +341,7 @@ Read-only. No arguments.
 Read-only structured UI tree: zero pixels, no input, no focus change.
 
 | Argument | Default | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `target` | `null` | Selector; wins over `title`/`hwnd`. |
 | `title` | `null` | Selector string; the same target lock as `target` (`{titleContains}`), revalidated before the action. |
 | `hwnd` | `null` | Window handle. |
@@ -387,7 +387,7 @@ foregroundUnchanged, cursorUnchanged }`. Each entry is
 ### Actions
 
 | Type | Arguments | Delivery |
-|---|---|---|
+| --- | --- | --- |
 | `move` | `x`,`y` or `dx`,`dy` | always refused with `no_cursor_policy` |
 | `click` | `x`,`y` or `element`+`index`+`expect_fp`, `button` (left/right/middle), `count`, `hover` | UIA pattern first on an element, else one posted down+up; needs a locked target or `no_cursor_policy` |
 | `down` / `up` | `button` | posted button message on a locked target, else `no_cursor_policy` |
@@ -487,7 +487,7 @@ Notes that keep the actions honest:
 ### Typed errors and what to do
 
 | Code | Meaning | Fix |
-|---|---|---|
+| --- | --- | --- |
 | `ambiguous_target` | Selector matched more than one window. | Use the returned candidate list; add `className`/`appId`/`hwnd`. |
 | `target_gone` | The locked window vanished, or the pid was recycled (creation time differs). | Re-list with `list_windows` and re-select. |
 | `bad_target` | Malformed selector. | Check the grammar in [the target lock](#the-target-lock). |

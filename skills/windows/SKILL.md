@@ -33,6 +33,7 @@ description: Target and drive Windows windows without stealing focus, moving the
 - `do` with `desktop:"hidden"` runs on a private desktop and reverts driven text before teardown; never edit owner data to clean up after a run.
 - Headless runs leave no typed text behind (only text content is restored, not caret position); the target is closed and the desktop destroyed and proven.
 - Prefer `dry_run=true` to validate policy without posting anything. Errors are typed; there is no escalation path.
+
 ## Tools and coordinates (summary)
 
 - Tools: `screenshot`, `diff`, `list_windows`, `window`, `do`, `cursor`, `elements`. `list_windows` is read-only and never changes focus.

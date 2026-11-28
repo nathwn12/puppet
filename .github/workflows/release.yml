@@ -99,9 +99,10 @@ jobs:
       # No `ref:`: the checkout source is the ref this run was dispatched on
       # (github.ref / github.sha), or the tag a push released. The typed
       # `commit` input never selects the tree — see the assertion below.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       # The lane's own shape is a gate before anything expensive: a workflow
       # edited into a vanillaless order (derive after the asserts, a version
       # writer, a tag in build) fails here in milliseconds. Runs the same
@@ -155,16 +156,18 @@ jobs:
       # none of them is derived from the tag.
       - name: assert the ref names the derived version
         shell: pwsh
+        env:
+          DERIVED_VERSION: ${{ steps.derive.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $ver = "${{ steps.derive.outputs.version }}"
+          $ver = $env:DERIVED_VERSION
           if ($ver -notmatch '^\d+\.\d+\.\d+$') { throw "derived version '$ver' is not X.Y.Z" }
           if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF_NAME -ne "v$ver") {
             throw "tag $env:GITHUB_REF_NAME does not name the derived version v$ver"
           }
           if ($env:RELEASE_TAG -ne "v$ver") { throw "RELEASE_TAG '$env:RELEASE_TAG' is not v$ver" }
           Write-Host "version $ver (ref $env:GITHUB_REF_NAME)"
-      - uses: dtolnay/rust-toolchain@1.87.0
+      - uses: dtolnay/rust-toolchain@4b54d2ecfeb0fc349341b7929a580d09d9e2479b # 1.87.0
       - name: build
         run: cargo build --release --locked
       - name: test
@@ -213,10 +216,12 @@ jobs:
       # computed and written, from the artifacts this run just built.
       - name: assert versions + fill manifest from real artifacts
         shell: pwsh
+        env:
+          DERIVED_VERSION: ${{ steps.derive.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = $env:RELEASE_TAG
-          $ver = "${{ steps.derive.outputs.version }}"
+          $ver = $env:DERIVED_VERSION
           if ($tag -ne "v$ver") { throw "RELEASE_TAG '$tag' is not v$ver" }
           function Get-Sha([string]$p) { return (Get-FileHash -Algorithm SHA256 -Path $p).Hash.ToLowerInvariant() }
           # One version everywhere: derivation == crate == npm package ==
@@ -336,7 +341,7 @@ jobs:
           node scripts/conformance-check.mjs --exe target\release\puppet.exe
       # Artifacts hand files to the publish job only; retention-days: 1 keeps
       # them out of the plan allowance (no public-repo exemption).
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
           path: |
@@ -346,7 +351,7 @@ jobs:
             dist/release-notes.md
           if-no-files-found: error
           retention-days: 1
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-package
           # Staged AFTER the manifest fill above, so the published bytes
@@ -368,7 +373,7 @@ jobs:
       # No product tag / release page: npm is the release. The v* tags
       # below are history version markers and are never moved or deleted.
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # zizmor: ignore[artipacked] -- v7.0.1; this job uploads no artifacts and the release tag push needs checkout credentials
         with:
           # Same commit as the build job, from the same ref: the dispatch's
           # ref (or the pushed tag), never the typed input.
@@ -387,11 +392,11 @@ jobs:
             exit 1
           fi
           echo "derivation agrees on this commit: $got"
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: npm-package
           path: npm-pkg
@@ -440,10 +445,13 @@ jobs:
           git tag -a "$RELEASE_TAG" -m "$RELEASE_TAG" "$sha"
           git push origin "refs/tags/$RELEASE_TAG"
           echo "tagged $sha as $RELEASE_TAG"
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
+          # No npm cache in the publishing job: a cache written here would be
+          # reused by later releases and could carry a poisoned tarball.
+          package-manager-cache: false
       # Trusted publishing needs npm >= 11.5.1 and Node >= 22.14.0.
       # Provenance is automatic over OIDC: no --provenance flag, no token.
       - name: assert toolchain + versions

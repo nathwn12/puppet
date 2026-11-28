@@ -20,7 +20,7 @@ The versions are the ones locked in `Cargo.lock`; regenerate this list with
 ## Crates
 
 | Crate | Version | License (as declared) |
-|---|---|---|
+| --- | --- | --- |
 | `adler2` | 2.0.1 | 0BSD OR MIT OR Apache-2.0 |
 | `base64` | 0.23.1 | MIT OR Apache-2.0 |
 | `bitflags` | 2.13.2 | MIT OR Apache-2.0 |
