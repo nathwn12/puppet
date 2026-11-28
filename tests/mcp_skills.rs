@@ -115,6 +115,11 @@ fn mcp_skills_roundtrip() {
     // skills/list
     let resp = s.send(&frame(2, "skills/list", serde_json::json!({})));
     let result = resp.get("result").expect("skills/list result");
+    assert_eq!(
+        result.get("resultType").and_then(|v| v.as_str()),
+        Some("complete"),
+        "skills/list must carry resultType complete, got: {result}"
+    );
     assert_eq!(result.get("ttlMs").and_then(|v| v.as_i64()), Some(0));
     assert_eq!(
         result.get("cacheScope").and_then(|v| v.as_str()),
@@ -129,6 +134,16 @@ fn mcp_skills_roundtrip() {
     assert_eq!(
         skill.get("uri").and_then(|v| v.as_str()),
         Some("skill://windows/SKILL.md")
+    );
+    assert_eq!(
+        skill.get("name").and_then(|v| v.as_str()),
+        Some("windows"),
+        "skill entry needs its own name field, not frontmatter-only, got: {skill}"
+    );
+    assert_eq!(
+        skill.get("mimeType").and_then(|v| v.as_str()),
+        Some("text/markdown"),
+        "skill entry needs a mimeType, got: {skill}"
     );
     assert_eq!(
         skill
@@ -203,6 +218,11 @@ fn mcp_skills_roundtrip() {
         serde_json::json!({"uri": "skill://windows/SKILL.md"}),
     ));
     let result = resp.get("result").expect("skills/get result");
+    assert_eq!(
+        result.get("resultType").and_then(|v| v.as_str()),
+        Some("complete"),
+        "skills/get must carry resultType complete, got: {result}"
+    );
     assert_eq!(
         result.get("cacheScope").and_then(|v| v.as_str()),
         Some("private")

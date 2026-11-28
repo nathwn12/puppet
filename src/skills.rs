@@ -97,8 +97,15 @@ pub fn skill_object(folder: &str) -> Option<Value> {
     let bytes = skill_md_bytes(folder)?;
     let (name, description) = parse_frontmatter(bytes);
     let resources = skill_resources(folder);
+    let display_name = if name.is_empty() {
+        folder.to_string()
+    } else {
+        name.clone()
+    };
     Some(json!({
         "uri": uri,
+        "name": display_name,
+        "mimeType": "text/markdown",
         "frontmatter": {
             "name": name,
             "description": description,
@@ -150,6 +157,42 @@ pub fn get_skill_result(uri: &str) -> Option<String> {
         }))
         .unwrap(),
     )
+}
+
+/// Answer for resources/list. The skills extension embeds its files as
+/// resources, so advertise the same skill:// URIs with the spec-required
+/// uri + name fields instead of answering -32601 for a capability we claim.
+pub fn list_resources_value() -> Value {
+    let mut resources: Vec<Value> = Vec::new();
+    for folder in skill_folders() {
+        for r in skill_resources(&folder) {
+            let Some(uri) = r["uri"].as_str() else {
+                continue;
+            };
+            let name = uri.rsplit('/').next().unwrap_or(uri).to_string();
+            let mime = if name.ends_with(".md") {
+                "text/markdown"
+            } else {
+                "application/octet-stream"
+            };
+            resources.push(json!({
+                "uri": uri,
+                "name": name,
+                "mimeType": mime,
+            }));
+        }
+    }
+    resources.sort_by(|a, b| {
+        a["uri"]
+            .as_str()
+            .unwrap_or("")
+            .cmp(b["uri"].as_str().unwrap_or(""))
+    });
+    json!({ "resources": resources })
+}
+
+pub fn list_resources_result() -> String {
+    serde_json::to_string(&list_resources_value()).unwrap()
 }
 
 pub fn read_resource(uri: &str) -> Option<Value> {
