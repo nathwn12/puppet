@@ -95,11 +95,15 @@ fn init_params(version: &str) -> Value {
     })
 }
 
-fn assert_tools_only_caps(result: &Value, what: &str) {
+fn assert_caps(result: &Value, what: &str) {
     assert_eq!(
         result.get("capabilities"),
-        Some(&serde_json::json!({"tools": {"listChanged": false}})),
-        "{what} capabilities must be tools-only, got: {result}"
+        Some(&serde_json::json!({
+            "tools": {"listChanged": false},
+            "resources": {},
+            "extensions": {"io.modelcontextprotocol/skills": {}}
+        })),
+        "{what} capabilities mismatch, got: {result}"
     );
 }
 
@@ -156,7 +160,7 @@ fn initialize_version_matrix() {
             Some(echo),
             "initialize({req}) must negotiate {echo}, got: {result}"
         );
-        assert_tools_only_caps(result, &format!("initialize({req})"));
+        assert_caps(result, &format!("initialize({req})"));
         assert_server_version(result, &format!("initialize({req})"));
         assert!(
             result.get("resultType").is_none(),
@@ -202,7 +206,7 @@ fn discover_lists_modern_and_legacy_with_tools_only() {
             "supportedVersions must not advertise {v} (batching not implemented), got: {strs:?}"
         );
     }
-    assert_tools_only_caps(result, "server/discover");
+    assert_caps(result, "server/discover");
     assert_server_version(result, "server/discover");
     assert_instructions(result, "server/discover");
     assert_eq!(
@@ -378,7 +382,6 @@ fn removed_capabilities_are_method_not_found() {
     let mut s = Session::spawn();
     for (n, method) in [
         (5, "prompts/list"),
-        (6, "resources/list"),
         (7, "resources/templates/list"),
         (8, "logging/setLevel"),
     ] {
@@ -402,6 +405,38 @@ fn assert_invalid_request(resp: &Value, what: &str) {
         Some(-32600),
         "{what} must be Invalid Request, got: {resp}"
     );
+}
+
+#[test]
+fn resources_list_answers_when_capability_advertised() {
+    let mut s = Session::spawn();
+    let init = s.send(&frame(1, "initialize", init_params("2025-11-25")));
+    assert!(
+        init.get("result").is_some(),
+        "initialize must succeed, got: {init}"
+    );
+    let resp = s.send(&frame(2, "resources/list", serde_json::json!({})));
+    let result = resp
+        .get("result")
+        .unwrap_or_else(|| panic!("resources/list must not be Method not found, got: {resp}"));
+    let resources = result
+        .get("resources")
+        .and_then(|v| v.as_array())
+        .expect("resources/list needs a resources array");
+    assert!(
+        !resources.is_empty(),
+        "resources capability is advertised; list the embedded skill resources"
+    );
+    for r in resources {
+        assert!(
+            r.get("uri").and_then(|v| v.as_str()).is_some(),
+            "resource needs uri: {r}"
+        );
+        assert!(
+            r.get("name").and_then(|v| v.as_str()).is_some(),
+            "resource needs name: {r}"
+        );
+    }
 }
 
 #[test]
