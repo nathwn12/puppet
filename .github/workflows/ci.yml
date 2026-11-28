@@ -137,6 +137,8 @@ jobs:
         env:
           RESULT: ${{ job.status }}
         run: |
-          echo "### Advisory env-dependent suites" >> "$GITHUB_STEP_SUMMARY"
-          echo "PUPPET_LIVE_DESKTOP=1 cargo test --release --locked" >> "$GITHUB_STEP_SUMMARY"
-          echo "Result: $RESULT" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "### Advisory env-dependent suites"
+            echo "PUPPET_LIVE_DESKTOP=1 cargo test --release --locked"
+            echo "Result: $RESULT"
+          } >> "$GITHUB_STEP_SUMMARY"
