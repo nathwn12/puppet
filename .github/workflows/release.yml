@@ -519,7 +519,6 @@ jobs:
           set -euo pipefail
           pkg=$(node -p "require('./npm-pkg/package.json').name")
           version="${RELEASE_TAG#v}"
-          tag="$RELEASE_TAG"
           if grep -q "RELEASE_WORKFLOW_FILLS_THIS" ./npm-pkg/engine-manifest.json; then
             echo "::error::engine-manifest.json still contains placeholder RELEASE_WORKFLOW_FILLS_THIS"
             exit 1
@@ -539,7 +538,7 @@ jobs:
           fi
           npm publish ./npm-pkg
           published_ok=0
-          for i in $(seq 1 4); do
+          for _ in $(seq 1 4); do
             if npm view "$pkg@$version" version >/dev/null 2>&1; then published_ok=1; break; fi
             sleep 10
           done
