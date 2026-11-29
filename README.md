@@ -22,7 +22,7 @@ Most agent tooling for Windows takes the foreground, moves the pointer, or overw
 - **No pointer steal.** Acting verbs post to one locked window. No global mouse, no focus change, no clipboard write. The machine stays usable while the agent works.
 - **Evidence, not vibes.** Every capture reports whether the foreground window and cursor stayed put, and whether the frame was blank or the window moved during capture. Stale element refs fail typed instead of acting on the wrong control.
 - **Refusals that say why.** Typed error codes name the exact refusal: `uipi_blocked`, `window_minimized`, `no_foreground_policy`, `no_clipboard_policy`, `stale_ref`, and more.
-- **One verified binary.** The launcher provisions the pinned server from the tagged GitHub Release and verifies its sha256 twice before use. It installs nothing system-wide.
+- **One verified binary.** The launcher provisions the pinned server from the runtime zip bundled in the npm tarball and verifies its sha256 before and after extraction. It installs nothing system-wide.
 
 ## Install
 
@@ -48,7 +48,7 @@ That command performs no fetch, checks the pinned manifest and the resolved engi
 }
 ```
 
-The client spawns npx, which runs the bundled binary and speaks newline-delimited JSON-RPC 2.0 on stdio. stdout carries protocol frames only; diagnostics go to stderr. A global install is refused on purpose; the server belongs in the client's process tree. The first real call provisions the pinned binary from the tagged GitHub Release, sha256-verified.
+The client spawns npx, which runs the bundled binary and speaks newline-delimited JSON-RPC 2.0 on stdio. stdout carries protocol frames only; diagnostics go to stderr. A global install is refused on purpose; the server belongs in the client's process tree. The first real call provisions the pinned binary from the runtime zip bundled in the npm package, sha256-verified; npm is the release, so no GitHub Release page is needed.
 
 ## Use it
 
@@ -106,7 +106,7 @@ Raise the UIA deadline for a slow target. Add this to the `puppet` entry from In
 - Windows 10/11 x64. The server runtime runs on no other platform.
 - Node 22.14 or newer, for the `npx` launcher.
 - An MCP client that speaks stdio.
-- The first run downloads the pinned server binary and verifies its sha256 twice. It installs nothing system-wide.
+- The first run provisions the pinned server from the bundled runtime zip and verifies its sha256. It installs nothing system-wide.
 - The server cannot drive an elevated window, reach a UAC prompt, or restore a minimized one; each is a typed error.
 
 ## Development
