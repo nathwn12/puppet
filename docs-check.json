@@ -17,7 +17,7 @@
     }
   ],
   "checker": {
-    "version": "0.2.0",
-    "sha256": "92f3f8bea1ff89497fb911ca57a6bf218ab3824ff34f8de3717f6a6a6d7a4546"
+    "version": "0.2.1",
+    "sha256": "5f470817bb3e544fa5b07f01ac1e199ac61ba0e9564c9a7eafc508edf3579423"
   }
 }

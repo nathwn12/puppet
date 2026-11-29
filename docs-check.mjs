@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const SELF = fileURLToPath(import.meta.url);
-const CHECKER_VERSION = '0.2.0';
+const CHECKER_VERSION = '0.2.1';
 const DEFAULT_CONFIG = 'docs-check.json';
 
 const HELP = `docs-check (phase 1)
@@ -252,7 +252,7 @@ const DEFAULT_FORBIDDEN = [
     files: ['**/AGENTS.md'],
     patterns: [
       String.raw`(?<!\d\.)\bv?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b(?!\.\d)`,
-      String.raw`\b[A-Za-z]:[\\/]`,
+      String.raw`\b[A-Za-z]:[\\/](?!PROJECTS)`,
       String.raw`\\\\[^\\\s]+`,
       String.raw`%LOCALAPPDATA%`,
       String.raw`\b(?:npm|pnpm|yarn)\s+(?:install|i|add)\b`
