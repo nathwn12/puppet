@@ -14,6 +14,13 @@ updates:
     labels:
       - "dependencies"
     rebase-strategy: "auto"
+    # sha2 0.11 raises the crate MSRV to 1.88; puppet declares rust-version
+    # 1.87 and CI pins toolchain 1.87.0. Raising the floor is an owner
+    # decision, not a dependency bump, so hold this major until then.
+    ignore:
+      - dependency-name: "sha2"
+        versions:
+          - ">= 0.11"
     groups:
       minor-and-patch:
         patterns:
