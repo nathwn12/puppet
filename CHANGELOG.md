@@ -7,8 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [8.1.0] - 2026-11-30
+
 ### Added
 - Server-side MCP Skills (SEP-2640): `skills/list`, `skills/get`, and `resources/read` for embedded skills; `initialize`/`server/discover` advertise `resources` and the `io.modelcontextprotocol/skills` extension. Seed skill `windows` carries the targeting/no-steal/screenshot/cleanup guidance.
+- The README now gives the official OpenCode install path (`opencode mcp add puppet -- npx -y puppet-mcp`), the raw `mcp.servers` alternative, both config file locations and a verify step. The npm package carries twelve discovery keywords and the repository carries matching topics.
+
+### Changed
+- The README states Windows-only support in one line, keeps the focus/pointer/clipboard guarantees as stated, and links repository-process material to CONTRIBUTING.md and docs; its header icon uses the absolute raw.githubusercontent URL. No runtime or tool behaviour changes.
 
 ### Fixed
 - npm provisioning no longer needs a GitHub Release page: the runtime zip ships

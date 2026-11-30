@@ -7,18 +7,22 @@
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT licence" />
 </p>
 
+**Windows only.** This launcher and its native server drive the Windows desktop; other platforms refuse at startup.
+
 ## Install
 
+OpenCode registers this package as a local stdio MCP server in one command:
+
 ```sh
-npx puppet-mcp@latest
+opencode mcp add puppet -- npx -y puppet-mcp
 ```
 
-Global installs are refused by design (`npm i -g` exits non-zero): a global copy would shadow the `npx` invocation and run a stale engine. Always invoke it through `npx` as above.
+Everything after `--` is the server command; `--global` writes the global config and `--env key=value` (repeatable) sets a variable. Verify with `opencode mcp list` or with `npx puppet-mcp@latest --doctor` (no fetch, exits 0). Global installs are refused by design (`npm i -g` exits non-zero): a global copy would shadow the `npx` invocation and run a stale engine. Always invoke it through `npx` as above.
 
-Or pin it in an MCP client as a stdio server with command and args:
+Or pin the same stdio server yourself with command and args:
 
 ```json
-["cmd", "/c", "npx", "-y", "puppet-mcp@latest"]
+["npx", "-y", "puppet-mcp"]
 ```
 
 First run provisions the pinned server from the runtime zip bundled inside this npm tarball (sha256- and size-verified before extraction, the extracted server verified after) into a per-user engine cache, then spawns it with stdio passthrough. npm is the release: no GitHub Release page exists. Versions published before the tarball carried the zip fall back to the Release URL their manifest pinned. The cache is reused on later runs (re-verified each time); any mismatch refuses and writes nothing. All launcher chatter goes to stderr; stdout belongs to the MCP channel.
@@ -33,6 +37,8 @@ This package is a dependency-free Node launcher plus a pinned server manifest an
 
 - Windows x86_64. Any other platform refuses at startup (override for diagnostics only: `PUPPET_MCP_ALLOW_NON_WINDOWS=1`).
 - Node.js >= 22.14.0 (global `fetch` plus `crypto`/`zlib` builtins only; zero dependencies).
+
+No focus steal, no pointer move and no clipboard write: the server refuses those acts by policy. See the [repository README](https://github.com/nathwn12/puppet#readme) for the tool contract and configuration.
 
 ## Status
 
