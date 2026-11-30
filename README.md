@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/icon.svg" width="120" height="120" alt="puppet icon" />
+  <img src="https://raw.githubusercontent.com/nathwn12/puppet/main/assets/icon.svg" width="120" height="120" alt="puppet icon" />
 </p>
 
 <h1 align="center">puppet</h1>
@@ -12,6 +12,8 @@
   <img src="https://img.shields.io/badge/tools-7-brightgreen" alt="7 tools" />
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT" />
 </p>
+
+**Windows only.** puppet drives the Windows desktop and runs on Windows 10/11 x64 — no other platform.
 
 One stdio connection. One native binary. No focus steal, no cursor move, no clipboard write.
 
@@ -26,13 +28,15 @@ Most agent tooling for Windows takes the foreground, moves the pointer, or overw
 
 ## Install
 
-Confirm the launcher and its pin first:
+OpenCode adds a local stdio server in one command:
 
-```powershell
-npx -y puppet-mcp@latest --doctor
+```sh
+opencode mcp add puppet -- npx -y puppet-mcp
 ```
 
-That command performs no fetch, checks the pinned manifest and the resolved engine path, and exits 0. Then add the server to your MCP client. OpenCode reloads the config on save, so no restart:
+Everything after `--` is the server command. Add `--global` to write the global config instead of the project config; add `--env key=value` (repeatable) for variables such as `PUPPET_UIA_TIMEOUT_MS`. OpenCode reloads config on save, so no restart is needed.
+
+To write the same entry yourself, edit the config file — Windows `%USERPROFILE%\.config\opencode\opencode.jsonc`, macOS/Linux `~/.config/opencode/opencode.jsonc`:
 
 ```jsonc
 {
@@ -41,14 +45,23 @@ That command performs no fetch, checks the pinned manifest and the resolved engi
     "servers": {
       "puppet": {
         "type": "local",
-        "command": ["cmd", "/c", "npx", "-y", "puppet-mcp@latest"]
+        "command": ["npx", "-y", "puppet-mcp"]
       }
     }
   }
 }
 ```
 
-The client spawns npx, which runs the bundled binary and speaks newline-delimited JSON-RPC 2.0 on stdio. stdout carries protocol frames only; diagnostics go to stderr. A global install is refused on purpose; the server belongs in the client's process tree. The first real call provisions the pinned binary from the runtime zip bundled in the npm package, sha256-verified; npm is the release, so no GitHub Release page is needed.
+Config values accept `{env:USERPROFILE}` / `{env:HOME}` expansion; that is config syntax, not shell expansion.
+
+Verify the install:
+
+```sh
+opencode mcp list                  # lists the configured servers
+npx -y puppet-mcp --doctor         # checks the pin, performs no fetch, exits 0
+```
+
+The client spawns npx, which runs the bundled binary and speaks newline-delimited JSON-RPC 2.0 on stdio. stdout carries protocol frames only; diagnostics go to stderr. A global package install is refused on purpose; the server belongs in the client's process tree. The first real call provisions the pinned binary from the runtime zip bundled in the npm package, sha256-verified; npm is the release, so no GitHub Release page is needed.
 
 ## Use it
 
@@ -63,7 +76,7 @@ await do({
 });
 ```
 
-Acting tools lock one target and refuse to fall back to the foreground window. Input aimed at an elevated window is refused with `uipi_blocked`, and a minimized window returns `window_minimized` rather than being restored behind your back. Every argument and typed error is in [docs/GUIDE.md](docs/GUIDE.md).
+Acting tools lock one target and refuse to fall back to the foreground window. Input aimed at an elevated window is refused with `uipi_blocked`, and a minimized window returns `window_minimized` rather than being restored behind your back. Every argument and typed error is in the [guide](https://github.com/nathwn12/puppet/blob/main/docs/GUIDE.md).
 
 ## Tools
 
@@ -79,7 +92,7 @@ Seven tools, each with an input and output schema. The count is taken from the s
 
 ## Compatibility
 
-puppet serves any MCP client that speaks stdio. The launcher needs Node 22.14 or newer; the server is a native Windows x64 binary and runs on Windows 10/11 only.
+Any MCP client that speaks stdio can host the server, on Windows. The launcher needs Node 22.14 or newer; the server is a native Windows x64 binary.
 
 - The same `npx` command registers the server in any stdio MCP client. OpenCode reloads the config on save.
 - The `do` burst uses UIA patterns first, then posted window messages, so it works with controls that expose automation patterns and windows that accept only messages.
@@ -95,7 +108,7 @@ No flag serves MCP over stdio. The launcher also takes `--doctor`, `--print-mani
 | `PUPPET_UIA_TIMEOUT_MS` | `5000` | Deadline for one bounded UIA operation, clamped to 50..120000. |
 | `PUPPET_CAPTURE_TIMEOUT_MS` | `10000` | Deadline for one `PrintWindow` capture, clamped to 50..120000. |
 
-Raise the UIA deadline for a slow target. Add this to the `puppet` entry from Install:
+Raise the UIA deadline for a slow target. Add this to the `puppet` entry from Install, or pass `--env PUPPET_UIA_TIMEOUT_MS=15000` to `opencode mcp add`:
 
 ```jsonc
 "environment": { "PUPPET_UIA_TIMEOUT_MS": "15000" }
@@ -103,22 +116,12 @@ Raise the UIA deadline for a slow target. Add this to the `puppet` entry from In
 
 ## Requirements
 
-- Windows 10/11 x64. The server runtime runs on no other platform.
 - Node 22.14 or newer, for the `npx` launcher.
 - An MCP client that speaks stdio.
 - The first run provisions the pinned server from the bundled runtime zip and verifies its sha256. It installs nothing system-wide.
 - The server cannot drive an elevated window, reach a UAC prompt, or restore a minimized one; each is a typed error.
 
-## Development
-
-```sh
-cargo check --locked
-cargo test --locked
-```
-
-The toolchain is pinned by `rust-toolchain.toml` (Rust 1.87). `cargo fmt --all --check` and `cargo clippy --all-targets --locked -- -D warnings` are the static gate. `PUPPET_LIVE_DESKTOP=1` enables the live-gated tests, which skip cleanly without it. The `do` burst is in [docs/GUIDE.md](docs/GUIDE.md), the hidden-desktop mode in [docs/HEADLESS.md](docs/HEADLESS.md), and the release lane in [docs/PUBLISHING.md](docs/PUBLISHING.md).
-
-CI runs `fmt`, `clippy`, `gitleaks`, `cargo check` and the single conformance binary. A change that only touches Markdown, `docs/` or `LICEN[CS]E` skips everything but `gitleaks`.
+Windows support is stated at the top of this file; see the [guide](https://github.com/nathwn12/puppet/blob/main/docs/GUIDE.md) for the tool contract. Development, the test gate and the release lane live in [CONTRIBUTING](https://github.com/nathwn12/puppet/blob/main/CONTRIBUTING.md).
 
 ## Status
 
@@ -128,10 +131,11 @@ CI runs `fmt`, `clippy`, `gitleaks`, `cargo check` and the single conformance bi
 
 - [Issues](https://github.com/nathwn12/puppet/issues)
 - [Releases](https://github.com/nathwn12/puppet/releases)
-- [Guide](docs/GUIDE.md)
-- [Headless desktop](docs/HEADLESS.md)
-- [Publishing](docs/PUBLISHING.md)
-- [Third-party notices](THIRD-PARTY-NOTICES.md)
-- [MIT](LICENSE)
+- [Guide](https://github.com/nathwn12/puppet/blob/main/docs/GUIDE.md)
+- [Headless desktop](https://github.com/nathwn12/puppet/blob/main/docs/HEADLESS.md)
+- [Publishing](https://github.com/nathwn12/puppet/blob/main/docs/PUBLISHING.md)
+- [Contributing](https://github.com/nathwn12/puppet/blob/main/CONTRIBUTING.md)
+- [Third-party notices](https://github.com/nathwn12/puppet/blob/main/THIRD-PARTY-NOTICES.md)
+- [MIT](https://github.com/nathwn12/puppet/blob/main/LICENSE)
 
 <p align="center"><sub>Built by nathwn12</sub></p>
