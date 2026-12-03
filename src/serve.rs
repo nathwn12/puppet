@@ -8,7 +8,6 @@ use crate::winop::{do_cursor, do_window, WinArgs};
 use crate::{
     check_no_extra, coerce_int, coerce_str, display_monitors, err_result_text, missing_arg,
     opt_int, opt_str, py_dumps, req_bool, req_int, req_str, verr_text, wrapped_text, ALL_VERSIONS,
-    LATEST_VERSION, MODERN_VERSION, SUPPORTED_VERSIONS,
 };
 use serde_json::{Map, Value};
 use std::io::{BufRead, Write};
@@ -80,24 +79,6 @@ fn write_error_with_data<W: Write>(
     emit_line(out, error_data_line(id, code, msg, data))
 }
 
-fn init_result(params: &Value) -> String {
-    let v = params
-        .get("protocolVersion")
-        .and_then(|x| x.as_str())
-        .unwrap_or("");
-    let echo = if SUPPORTED_VERSIONS.contains(&v) {
-        v
-    } else {
-        LATEST_VERSION
-    };
-    format!(
-        "{{\"protocolVersion\":{},\"capabilities\":{{\"tools\":{{\"listChanged\":false}},\"resources\":{{}},\"extensions\":{{\"io.modelcontextprotocol/skills\":{{}}}}}},\"serverInfo\":{{\"name\":\"puppet\",\"version\":{}}},\"instructions\":{}}}",
-        serde_json::to_string(echo).unwrap(),
-        serde_json::to_string(env!("CARGO_PKG_VERSION")).unwrap(),
-        serde_json::to_string(&crate::claims::instructions()).unwrap()
-    )
-}
-
 fn tools_list_result() -> String {
     format!("{{\"tools\":[{TOOL_SCREENSHOT},{TOOL_DIFF},{TOOL_LIST_WINDOWS},{TOOL_WINDOW},{TOOL_DO},{TOOL_CURSOR},{TOOL_ELEMENTS}]}}")
 }
@@ -129,9 +110,8 @@ fn with_result_type(result: &str) -> String {
     }
 }
 
-// The completion envelope OpenCode 2.4.1 requires on modern tools/list and
-// server/discover. Kept separate from with_result_type so tools/call keeps
-// its legacy shape: it still gets resultType only, never cache metadata.
+// Caching hints belong only on complete results from the list/discover
+// methods (2026-07-28 server/utilities/caching); tools/call gets resultType.
 fn with_completion_envelope(result: &str) -> String {
     let t = result.trim_end();
     match t.strip_suffix('}') {
@@ -765,7 +745,6 @@ struct ToolJob {
     id: Value,
     id_key: String,
     params: Value,
-    modern: bool,
 }
 
 struct AdmissionGuard {
@@ -801,7 +780,7 @@ fn production_execute(job: &ToolJob) -> Action {
     match job.params.get("arguments") {
         None | Some(Value::Null) | Some(Value::Object(_)) => {
             let r = tools_call(&job.params);
-            Action::Result(if job.modern { with_result_type(&r) } else { r })
+            Action::Result(with_result_type(&r))
         }
         Some(_) => Action::InvalidParams,
     }
@@ -922,6 +901,34 @@ fn handle_fast<W: Write>(
         }
         return false;
     };
+    // 2026-07-28 Basic > General fields > _meta (section s23): protocolVersion
+    // and io.modelcontextprotocol/clientCapabilities are required on every request.
+    let meta = v
+        .get("params")
+        .and_then(|p| p.get("_meta"))
+        .and_then(|m| m.as_object());
+    let version = meta
+        .and_then(|m| m.get("io.modelcontextprotocol/protocolVersion"))
+        .and_then(|x| x.as_str());
+    let has_caps = meta
+        .and_then(|m| m.get("io.modelcontextprotocol/clientCapabilities"))
+        .is_some_and(|c| c.is_object());
+    if version.is_none() || !has_caps {
+        let data = serde_json::json!({
+            "required": [
+                "io.modelcontextprotocol/protocolVersion",
+                "io.modelcontextprotocol/clientCapabilities"
+            ]
+        });
+        return write_error_with_data(
+            sink,
+            &id,
+            -32602,
+            "Invalid params: missing required _meta fields",
+            &data,
+        )
+        .is_err();
+    }
     if let Some(req) = meta_version(v) {
         let known = req.as_str().is_some_and(|s| ALL_VERSIONS.contains(&s));
         if !known {
@@ -933,23 +940,12 @@ fn handle_fast<W: Write>(
                 .is_err();
         }
     }
-    let modern = meta_version(v).and_then(|r| r.as_str().map(|s| s.to_string()))
-        == Some(MODERN_VERSION.to_string());
     match m {
-        "initialize" => {
-            let p = v.get("params").cloned().unwrap_or(Value::Null);
-            write_result(sink, &id, &init_result(&p)).is_err()
-        }
         "server/discover" => {
             write_result(sink, &id, &with_completion_envelope(&discover_result())).is_err()
         }
         "tools/list" => {
-            let r = tools_list_result();
-            if modern {
-                write_result(sink, &id, &with_completion_envelope(&r)).is_err()
-            } else {
-                write_result(sink, &id, &r).is_err()
-            }
+            write_result(sink, &id, &with_completion_envelope(&tools_list_result())).is_err()
         }
         "tools/call" => {
             if in_flight.load(Ordering::SeqCst) >= MAX_IN_FLIGHT {
@@ -962,7 +958,6 @@ fn handle_fast<W: Write>(
                 id,
                 id_key: id_key.clone(),
                 params: v.get("params").cloned().unwrap_or(Value::Null),
-                modern,
             };
             if tx.send(job).is_err() {
                 crate::cancel::remove(&id_key);
@@ -970,7 +965,6 @@ fn handle_fast<W: Write>(
             }
             false
         }
-        "ping" => write_result(sink, &id, "{}").is_err(),
         "skills/list" => write_result(
             sink,
             &id,
@@ -988,9 +982,12 @@ fn handle_fast<W: Write>(
                 None => write_error(sink, &id, -32602, "Unknown skill uri").is_err(),
             }
         }
-        "resources/list" => {
-            write_result(sink, &id, &crate::skills::list_resources_result()).is_err()
-        }
+        "resources/list" => write_result(
+            sink,
+            &id,
+            &with_completion_envelope(&crate::skills::list_resources_result()),
+        )
+        .is_err(),
         "resources/read" => {
             let uri = v
                 .get("params")
@@ -998,7 +995,12 @@ fn handle_fast<W: Write>(
                 .and_then(|x| x.as_str())
                 .unwrap_or("");
             match crate::skills::read_resource(uri) {
-                Some(r) => write_result(sink, &id, &serde_json::to_string(&r).unwrap()).is_err(),
+                Some(r) => write_result(
+                    sink,
+                    &id,
+                    &with_completion_envelope(&serde_json::to_string(&r).unwrap()),
+                )
+                .is_err(),
                 None => write_error(sink, &id, -32602, "Unknown resource uri").is_err(),
             }
         }
@@ -1156,7 +1158,7 @@ mod tests {
 
     #[test]
     fn non_object_arguments_rejected() {
-        let frame = br#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"cursor","arguments":42}}"#;
+        let frame = br#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"cursor","arguments":42,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#;
         let mut framed = frame.to_vec();
         framed.push(b'\n');
         let (code, s) = run_pump(&framed);
@@ -1169,12 +1171,15 @@ mod tests {
 
     #[test]
     fn clean_eof_exits_zero() {
-        let frame = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let frame = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#;
         let mut framed = frame.to_vec();
         framed.push(b'\n');
         let (code, s) = run_pump(&framed);
         assert_eq!(code, 0);
-        assert!(s.contains("\"result\":{}"), "ping must answer, got: {s}");
+        assert!(
+            s.contains("\"tools\""),
+            "tools/list must answer outside a handshake, got: {s}"
+        );
     }
 
     struct FailWriter;
@@ -1190,7 +1195,7 @@ mod tests {
 
     #[test]
     fn dead_client_stops_pump_nonzero() {
-        let frame = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let frame = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#;
         let mut framed = frame.to_vec();
         framed.push(b'\n');
         let sink: Arc<Mutex<FailWriter>> = Arc::new(Mutex::new(FailWriter));
@@ -1207,7 +1212,6 @@ mod tests {
             id: idv,
             id_key,
             params: serde_json::json!({"name": tool, "arguments": {}}),
-            modern: false,
         }
     }
 
@@ -1423,7 +1427,14 @@ mod tests {
             "jsonrpc": "2.0",
             "id": 6001,
             "method": "tools/call",
-            "params": {"name": "cursor", "arguments": {}},
+            "params": {
+                "name": "cursor",
+                "arguments": {},
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {}
+                }
+            },
         });
         let stopped = handle_fast(&v, &sink, &tx, &in_flight);
         assert!(!stopped, "send failure is not an inline write failure");
@@ -1498,39 +1509,6 @@ mod tests {
         assert!(
             t0.elapsed() < Duration::from_secs(5),
             "exit must come from client_dead, not a hang"
-        );
-    }
-
-    #[test]
-    fn init_result_carries_usage_instructions() {
-        let params = serde_json::json!({"protocolVersion": "2025-11-25"});
-        let s = init_result(&params);
-        let v: Value = serde_json::from_str(&s).expect("init result must be JSON");
-        let ins = v
-            .get("instructions")
-            .and_then(|x| x.as_str())
-            .expect("initialize result must carry instructions");
-        for tool in [
-            "screenshot",
-            "list_windows",
-            "window",
-            "do",
-            "cursor",
-            "elements",
-        ] {
-            assert!(ins.contains(tool), "instructions must name the {tool} tool");
-        }
-        assert!(
-            ins.contains("dry_run"),
-            "instructions must document dry_run"
-        );
-        assert!(
-            ins.contains("source.x"),
-            "instructions must carry the image-to-screen formula"
-        );
-        assert!(
-            ins.contains("read-only"),
-            "instructions must tell read-only calls to come first"
         );
     }
 

@@ -110,8 +110,16 @@ impl Session {
     }
 
     fn call(&mut self, id: i64, method: &str, params: Value) -> Value {
+        let mut p = params.as_object().cloned().unwrap_or_default();
+        p.insert(
+            "_meta".to_string(),
+            serde_json::json!({
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+            }),
+        );
         let frame = serde_json::json!({
-            "jsonrpc": "2.0", "id": id, "method": method, "params": params,
+            "jsonrpc": "2.0", "id": id, "method": method, "params": Value::Object(p),
         });
         let line = serde_json::to_string(&frame).unwrap();
         self.stdin.write_all(line.as_bytes()).expect("write");
@@ -687,19 +695,11 @@ fn tool_consts_fit_their_byte_budgets() {
 #[test]
 fn the_budget_cut_kept_every_load_bearing_claim() {
     let mut s = Session::spawn();
-    let init = s.call(
-        1,
-        "initialize",
-        serde_json::json!({
-            "protocolVersion": "2025-06-18",
-            "capabilities": {},
-            "clientInfo": {"name": "schema_truth", "version": "0"},
-        }),
-    );
-    let instructions = init
+    let discover = s.call(1, "server/discover", serde_json::json!({}));
+    let instructions = discover
         .get("instructions")
         .and_then(|v| v.as_str())
-        .expect("initialize must carry instructions")
+        .expect("server/discover must carry instructions")
         .to_string();
     let list = s.call(2, "tools/list", serde_json::json!({}));
     let tools = list["tools"].as_array().expect("tools/list tools").clone();

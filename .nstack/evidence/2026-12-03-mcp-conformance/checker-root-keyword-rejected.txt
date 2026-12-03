@@ -1,0 +1,2 @@
+mcp-conformance: 1 finding(s)
+  [tool-schema-root-keyword] root_combinator: root "oneOf" must be array, got "not-an-array"

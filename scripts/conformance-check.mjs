@@ -59,9 +59,22 @@ function session() {
   });
   let id = 0;
   const send = (method, params, timeoutMs = 60000) => new Promise((res, rej) => {
+    const mid = ++id;
     const timer = setTimeout(() => rej(new Error(`${method} timed out after ${timeoutMs}ms`)), timeoutMs);
     waiters.push((msg) => { clearTimeout(timer); res(msg); });
-    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) + "\n", (err) => {
+    const payload = {
+      jsonrpc: "2.0",
+      id: mid,
+      method,
+      params: {
+        ...(params && typeof params === "object" ? params : {}),
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities": {},
+        },
+      },
+    };
+    child.stdin.write(JSON.stringify(payload) + "\n", (err) => {
       if (err) { clearTimeout(timer); rej(err); }
     });
   });

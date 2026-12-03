@@ -77,11 +77,19 @@ impl Drop for Session {
 }
 
 fn frame(id: i64, method: &str, params: Value) -> Value {
+    let mut p = params.as_object().cloned().unwrap_or_default();
+    p.insert(
+        "_meta".to_string(),
+        serde_json::json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }),
+    );
     serde_json::json!({
         "jsonrpc": "2.0",
         "id": id,
         "method": method,
-        "params": params,
+        "params": Value::Object(p),
     })
 }
 
@@ -89,17 +97,9 @@ fn frame(id: i64, method: &str, params: Value) -> Value {
 fn mcp_skills_roundtrip() {
     let mut s = Session::spawn();
 
-    // initialize advertises resources + skills extension
-    let resp = s.send(&frame(
-        1,
-        "initialize",
-        serde_json::json!({
-            "protocolVersion": "2025-11-25",
-            "capabilities": {},
-            "clientInfo": {"name": "t", "version": "0"},
-        }),
-    ));
-    let result = resp.get("result").expect("initialize result");
+    // server/discover advertises resources + skills extension (no handshake in 2026-07-28).
+    let resp = s.send(&frame(1, "server/discover", serde_json::json!({})));
+    let result = resp.get("result").expect("server/discover result");
     assert_eq!(
         result.get("capabilities").and_then(|c| c.get("resources")),
         Some(&serde_json::json!({}))

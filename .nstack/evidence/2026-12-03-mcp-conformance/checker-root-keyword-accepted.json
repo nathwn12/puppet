@@ -1,0 +1,16 @@
+{
+  "ok": true,
+  "info": {
+    "advertised": [
+      "tools",
+      "resources",
+      "extensions"
+    ],
+    "tools": 1,
+    "skills": true,
+    "resources": true,
+    "protocolVersion": "2026-07-28",
+    "rootKeywordsAccepted": 1
+  },
+  "findings": []
+}

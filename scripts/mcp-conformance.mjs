@@ -6,31 +6,46 @@
 //   node mcp-conformance.mjs --node <script.js>
 //   node mcp-conformance.mjs --bin <path.exe>
 //   node mcp-conformance.mjs --cmd-file <file.json>   (JSON array of argv strings)
-//   add --json for machine output, --timeout <ms> per request (default 20000)
+//   add --protocol <version> (default 2026-07-28), --json, --timeout <ms>
 //
 // What it asserts (protocol revision 2026-07-28):
-//  1. tools/list: every tool's inputSchema ROOT is type "object" and carries none of
-//     oneOf/anyOf/allOf/enum/const/not. Property-level combinators are allowed.
-//  2. resources capability advertised => resources/list answers (never -32601).
-//  3. skills extension advertised => skills/list result carries resultType "complete",
-//     ttlMs (number), cacheScope (string), and entries with uri + name.
-//  4. skills/get and resources/read answer for the first advertised skill uri.
+//  1. server/discover answers; the initialize/notifications/initialized handshake
+//     was REMOVED in this revision and is not sent.
+//  2. every request carries _meta with io.modelcontextprotocol/protocolVersion and
+//     io.modelcontextprotocol/clientCapabilities (Basic > General fields > _meta).
+//  3. tools/list: each inputSchema root type is "object"; 2020-12 root keywords
+//     (oneOf/anyOf/allOf/not/if/then/else/$ref/$defs/$anchor) are ALLOWED alongside it
+//     (https://modelcontextprotocol.io/specification/2026-07-28/schema) and, when
+//     present, must be well formed. Presence alone is not a finding.
+//  4. resources capability advertised => resources/list answers (never -32601).
+//  5. skills extension advertised => skills/list result carries resultType "complete",
+//     ttlMs (number), cacheScope (string), and entries with uri + name;
+//     skills/get and resources/read answer for the first advertised skill uri.
 // Exit: 0 conformant, 1 findings, 2 usage/transport failure.
 
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import process from 'node:process';
 
-const FORBIDDEN_ROOT = ['oneOf', 'anyOf', 'allOf', 'enum', 'const', 'not'];
+const ROOT_KEYWORDS = {
+  oneOf: 'array', anyOf: 'array', allOf: 'array',
+  not: 'object', if: 'object', then: 'object', else: 'object',
+  $defs: 'object', $ref: 'string', $anchor: 'string',
+};
+const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
 function parseArgs(argv) {
-  const opts = { json: false, timeout: 20000 };
+  const opts = { json: false, timeout: 20000, protocol: '2026-07-28' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--json') opts.json = true;
     else if (a === '--node') opts.argv = [process.execPath, argv[++i]];
     else if (a === '--bin') opts.argv = [argv[++i]];
-    else if (a === '--cmd-file') {
+    else if (a === '--protocol') {
+      const v = argv[++i];
+      if (!v || v.startsWith('--')) throw new Error('--protocol needs a version');
+      opts.protocol = v;
+    } else if (a === '--cmd-file') {
       const raw = JSON.parse(readFileSync(argv[++i], 'utf8'));
       if (!Array.isArray(raw) || !raw.every((x) => typeof x === 'string')) {
         throw new Error('--cmd-file must contain a JSON array of strings');
@@ -48,8 +63,18 @@ const note = (code, detail) => findings.push({ code, detail });
 
 function rpc(child, state, method, params) {
   const id = ++state.nextId;
-  const payload = { jsonrpc: '2.0', id, method };
-  if (params !== undefined) payload.params = params;
+  const payload = {
+    jsonrpc: '2.0',
+    id,
+    method,
+    params: {
+      ...(params && typeof params === 'object' ? params : {}),
+      _meta: {
+        'io.modelcontextprotocol/protocolVersion': state.protocol,
+        'io.modelcontextprotocol/clientCapabilities': {},
+      },
+    },
+  };
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
       state.pending.delete(id);
@@ -63,11 +88,19 @@ function rpc(child, state, method, params) {
   });
 }
 
+function rootKeywordWellFormed(want, v) {
+  if (want === 'array') {
+    return Array.isArray(v) && v.every((x) => x !== null && typeof x === 'object' && !Array.isArray(x));
+  }
+  if (want === 'object') return v !== null && typeof v === 'object' && !Array.isArray(v);
+  return typeof v === 'string' && v.length > 0;
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const [cmd, ...args] = opts.argv;
   const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] });
-  const state = { nextId: 0, timeout: opts.timeout, pending: new Map() };
+  const state = { nextId: 0, timeout: opts.timeout, protocol: opts.protocol, pending: new Map() };
   let buf = '';
   let stderr = '';
 
@@ -92,36 +125,34 @@ async function main() {
   const exited = new Promise((resolve) => child.on('exit', (code) => resolve(code)));
 
   try {
-    const init = await rpc(child, state, 'initialize', {
-      protocolVersion: '2026-07-28',
-      capabilities: {},
-      clientInfo: { name: 'mcp-conformance', version: '1.0.0' },
-    });
-    if (init.error) {
-      note('initialize-failed', JSON.stringify(init.error));
+    const discover = await rpc(child, state, 'server/discover', {});
+    if (discover.error) {
+      note('discover-failed', JSON.stringify(discover.error));
       return finish(child, opts, null);
     }
-    const result = init.result || {};
+    const result = discover.result || {};
     const capabilities = result.capabilities || {};
     const advertised = Object.keys(capabilities);
 
-    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
-
     const tools = await rpc(child, state, 'tools/list', {});
     const toolList = (tools.result && tools.result.tools) || [];
+    let rootKeywordsAccepted = 0;
     for (const tool of toolList) {
       const schema = tool.inputSchema || {};
       if (schema.type !== 'object') {
         note('tool-schema-root', tool.name + ': root type is ' + JSON.stringify(schema.type) + ', expected "object"');
       }
-      for (const key of FORBIDDEN_ROOT) {
-        if (Object.prototype.hasOwnProperty.call(schema, key)) {
-          note('tool-schema-combinator', tool.name + ': root carries "' + key + '"');
+      for (const [key, want] of Object.entries(ROOT_KEYWORDS)) {
+        if (!has(schema, key)) continue;
+        if (!rootKeywordWellFormed(want, schema[key])) {
+          note('tool-schema-root-keyword', tool.name + ': root "' + key + '" must be ' + want + ', got ' + JSON.stringify(schema[key]).slice(0, 120));
+        } else {
+          rootKeywordsAccepted += 1;
         }
       }
     }
 
-    const hasResources = Object.prototype.hasOwnProperty.call(capabilities, 'resources');
+    const hasResources = has(capabilities, 'resources');
     if (hasResources) {
       const list = await rpc(child, state, 'resources/list', {});
       if (list.error) {
@@ -132,7 +163,7 @@ async function main() {
     }
 
     const extensions = capabilities.extensions || {};
-    const hasSkills = Object.prototype.hasOwnProperty.call(extensions, 'io.modelcontextprotocol/skills');
+    const hasSkills = has(extensions, 'io.modelcontextprotocol/skills');
     if (hasSkills) {
       if (!hasResources) note('skills-without-resources', 'skills extension advertised without the resources capability');
       const skills = await rpc(child, state, 'skills/list', {});
@@ -147,10 +178,10 @@ async function main() {
         if (!entries) {
           note('skills-list-shape', 'skills/list has no skills array');
         } else {
-          for (const s of entries) {
-            if (!s.uri || !s.name) note('skills-entry-shape', 'skill entry missing uri or name: ' + JSON.stringify(s).slice(0, 120));
+          for (const sk of entries) {
+            if (!sk.uri || !sk.name) note('skills-entry-shape', 'skill entry missing uri or name: ' + JSON.stringify(sk).slice(0, 120));
           }
-          const first = entries.find((s) => typeof s.uri === 'string');
+          const first = entries.find((sk) => typeof sk.uri === 'string');
           if (first) {
             const got = await rpc(child, state, 'skills/get', { uri: first.uri });
             if (got.error) note('skills-get-error', first.uri + ': ' + JSON.stringify(got.error));
@@ -162,7 +193,10 @@ async function main() {
       }
     }
 
-    return finish(child, opts, { advertised, tools: toolList.length, skills: hasSkills, resources: hasResources, protocolVersion: result.protocolVersion });
+    return finish(child, opts, {
+      advertised, tools: toolList.length, skills: hasSkills, resources: hasResources,
+      protocolVersion: state.protocol, rootKeywordsAccepted,
+    });
   } finally {
     child.stdin.end();
     const code = await Promise.race([exited, new Promise((r) => setTimeout(() => r('timeout'), 3000))]);

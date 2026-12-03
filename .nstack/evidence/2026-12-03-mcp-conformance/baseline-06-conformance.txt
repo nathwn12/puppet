@@ -1,0 +1,10 @@
+CHECK         RESULT  DETAIL
+cursor        PASS    cursor empty args
+list_windows  PASS    list_windows empty args
+screenshot    PASS    screenshot out set
+diff          PASS    diff identical PNGs
+window        PASS    window unknown target (typed refusal)
+do            PASS    do posted-key refusal (typed refusal)
+elements      PASS    elements on hwnd 525470
+coverage      PASS    7/7 tools with a passing row
+

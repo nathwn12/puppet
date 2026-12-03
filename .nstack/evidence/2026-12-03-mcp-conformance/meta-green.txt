@@ -1,0 +1,10 @@
+   Compiling puppet v8.1.0 (Q:\PROJECTS\PERSONAL\public\puppet\.worktrees\mcp-conformance)
+    Finished `release` profile [optimized] target(s) in 8.75s
+     Running tests\mcp_conformance.rs (target\release\deps\mcp_conformance-a0999875ba91c359.exe)
+
+running 1 test
+test missing_required_meta_is_invalid_params ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.02s
+
+

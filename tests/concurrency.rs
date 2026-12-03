@@ -97,12 +97,26 @@ fn do_wait_frame(id: i64, ms: i64) -> Value {
         "params": {
             "name": "do",
             "arguments": {"actions": [{"type": "wait", "ms": ms}]},
+            "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}
+        },
         },
     })
 }
 
-fn ping_frame(id: i64) -> Value {
-    serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "ping"})
+fn fast_frame(id: i64) -> Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/list",
+        "params": {
+            "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}
+        }
+        },
+    })
 }
 
 fn do_wait_for_frame(id: i64, timeout_ms: i64) -> Value {
@@ -113,6 +127,10 @@ fn do_wait_for_frame(id: i64, timeout_ms: i64) -> Value {
         "params": {
             "name": "do",
             "arguments": {"actions": [{"type": "wait_for", "kind": "window_appear", "selector": "no-such-window-p1b", "timeout_ms": timeout_ms}]},
+            "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}
+        },
         },
     })
 }
@@ -126,36 +144,41 @@ fn cancel_note(request_id: i64) -> Value {
 }
 
 #[test]
-fn ping_during_long_call() {
+fn inline_call_during_long_call() {
     let mut s = Session::spawn();
     s.send(&do_wait_frame(1, 5000));
     std::thread::sleep(Duration::from_millis(300));
     let t0 = Instant::now();
-    s.send(&ping_frame(2));
-    let mut ping_resp: Option<Value> = None;
+    s.send(&fast_frame(2));
+    let mut fast_resp: Option<Value> = None;
     let mut saw_do = false;
     let deadline = Instant::now() + Duration::from_secs(8);
-    while ping_resp.is_none() && Instant::now() < deadline {
+    while fast_resp.is_none() && Instant::now() < deadline {
         for r in s.drain(Duration::from_millis(200)) {
             match r.get("id").and_then(|x| x.as_i64()) {
-                Some(2) => ping_resp = Some(r),
+                Some(2) => fast_resp = Some(r),
                 Some(1) => saw_do = true,
                 _ => {}
             }
         }
     }
-    let ping = ping_resp.expect("ping must respond during long call");
+    let fast = fast_resp.expect("tools/list must respond during long call");
     let lat = Instant::now().duration_since(t0);
     assert!(
         lat < Duration::from_millis(1200),
-        "ping must return in <1s during a long call, took {lat:?}"
+        "tools/list must return in <1s during a long call, took {lat:?}"
     );
-    assert_eq!(
-        ping.get("result"),
-        Some(&serde_json::json!({})),
-        "ping result must be empty object, got: {ping}"
+    assert!(
+        fast.get("result")
+            .and_then(|r| r.get("tools"))
+            .and_then(|t| t.as_array())
+            .is_some_and(|t| !t.is_empty()),
+        "tools/list must carry tools, got: {fast}"
     );
-    assert!(!saw_do, "do call must still be in flight when ping answers");
+    assert!(
+        !saw_do,
+        "do call must still be in flight when tools/list answers"
+    );
     let rest = s.drain(Duration::from_secs(10));
     assert!(
         Session::by_id(&rest, 1).is_some(),
@@ -174,11 +197,11 @@ fn cancelled_call_sends_no_response() {
         Session::by_id(&resps, 11).is_none(),
         "cancelled call must send no response, got: {resps:?}"
     );
-    s.send(&ping_frame(12));
+    s.send(&fast_frame(12));
     let more = s.drain(Duration::from_secs(5));
     assert!(
         Session::by_id(&more, 12).is_some(),
-        "ping must respond after a cancellation, got: {more:?}"
+        "tools/list must respond after a cancellation, got: {more:?}"
     );
     let late = s.drain(Duration::from_secs(1));
     assert!(
@@ -197,11 +220,11 @@ fn pre_start_cancel_drops_call() {
         Session::by_id(&resps, 21).is_none(),
         "pre-start cancel must drop the call, got: {resps:?}"
     );
-    s.send(&ping_frame(22));
+    s.send(&fast_frame(22));
     let more = s.drain(Duration::from_secs(5));
     assert!(
         Session::by_id(&more, 22).is_some(),
-        "ping must respond, got: {more:?}"
+        "tools/list must respond, got: {more:?}"
     );
 }
 

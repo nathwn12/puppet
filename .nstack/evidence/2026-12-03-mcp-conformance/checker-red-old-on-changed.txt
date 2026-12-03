@@ -1,0 +1,2 @@
+mcp-conformance: 1 finding(s)
+  [initialize-failed] {"code":-32601,"message":"Method not found: initialize"}

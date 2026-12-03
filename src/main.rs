@@ -35,9 +35,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const MODE_B_NOTE: &str = "Mode B (Windows.Graphics.Capture) deferred: needs a WinRT + D3D11 frame pool in this Rust stack and is untestable on a single-monitor box here; Mode A covers the verifiable cases.";
 const FORMULA: &str = "screen_x = source.x + round((img_x + 0.5) * source.w / image.w); screen_y = source.y + round((img_y + 0.5) * source.h / image.h)";
-const SUPPORTED_VERSIONS: [&str; 2] = ["2025-06-18", "2025-11-25"];
-const LATEST_VERSION: &str = "2025-11-25";
-const MODERN_VERSION: &str = "2026-07-28";
 const ALL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-11-25", "2026-07-28"];
 const ELEMENT_CAP: usize = 200;
 const UIA_DEPTH_LIMIT: i64 = 8;

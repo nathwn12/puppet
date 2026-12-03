@@ -1,0 +1,10 @@
+resources/read valid => {"jsonrpc":"2.0","id":1,"result":{"contents":[{"uri":"skill://windows/SKILL.md","mimeType":"text/markdown","text":"---\nname: windows\ndescription: Target and drive Windows windows without stealing fo
+screenshot schema root keys=type,additionalProperties,properties type="object" hasOneOf=false
+diff schema root keys=type,additionalProperties,properties,required type="object" hasOneOf=false
+list_windows schema root keys=properties,type,additionalProperties type="object" hasOneOf=false
+window schema root keys=type,additionalProperties,properties,required type="object" hasOneOf=false
+do schema root keys=type,additionalProperties,properties,required type="object" hasOneOf=false
+cursor schema root keys=properties,type,additionalProperties type="object" hasOneOf=false
+elements schema root keys=type,additionalProperties,properties type="object" hasOneOf=false
+skills/list keys=skills,ttlMs,cacheScope,resultType
+skills/get keys=skill,ttlMs,cacheScope,resultType

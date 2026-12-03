@@ -1,0 +1,442 @@
+
+running 229 tests
+test burst::tests::bg_click_count_bound_rejected_before_post ... ok
+test burst::tests::check_clip_len_bounds ... ok
+test burst::tests::burst_over_the_action_cap_is_a_typed_refusal ... ok
+test burst::tests::element_geometry_gate_refuses_empty_rects ... ok
+test burst::tests::clipboard_over_cap_set_rejected_before_touch ... ok
+test burst::tests::flush_is_a_noop_and_sends_nothing ... ok
+test burst::tests::expand_arg_parses_state_directive ... ok
+test burst::tests::clipboard_set_without_flag_is_a_typed_refusal_and_burst_continues ... ok
+test burst::tests::burst_at_the_action_cap_still_runs ... ok
+test burst::tests::an_activation_refuses_when_the_tree_moved_after_the_fingerprint_check ... ok
+test burst::tests::an_activation_refuses_when_the_tree_moves_between_the_check_and_the_fire ... ok
+test burst::tests::clip_read_u16_requires_nul_within_bounds ... ok
+test burst::tests::element_wait_rejects_malformed_window_fast ... ok
+test burst::tests::a_win32_click_refuses_when_the_control_at_the_index_moved ... ok
+test burst::tests::element_wait_predicate_truth_table ... ok
+test burst::tests::element_wait_rejects_malformed_arguments ... ok
+test burst::tests::in_range_values_still_accepted ... ok
+test burst::tests::key_shift_wraps_in_posted_order ... ok
+test burst::tests::dry_run_click_on_an_element_without_a_rect_is_refused_like_the_live_path ... ok
+test burst::tests::live_both_flags_still_refuse ... ok
+test burst::tests::fixture_edit_refuses_external_typing ... ok
+test burst::tests::focus_window_refuses_with_the_policy_code ... ok
+test burst::tests::invoke_state_expand_resolves_under_dry_run ... ok
+test burst::tests::click_on_an_element_without_a_rect_is_refused_and_never_posts ... ok
+test burst::tests::live_explicit_flags_buy_nothing_dry_run ... ok
+test burst::tests::invoke_state_validated_before_dry_run_return ... ok
+test burst::tests::click_count_bound_rejected_before_posting ... ok
+test burst::tests::click_count_sane_passes_dry_run ... ok
+test burst::tests::key_hold_repeat_bounds_rejected ... ok
+test burst::tests::key_repeat_and_hold_post_without_event_counts ... ok
+test burst::tests::hidden_flag_with_an_ordinary_target_earns_nothing ... ok
+test burst::tests::monitor_for_point_picks_containing_monitor ... ok
+test burst::tests::move_always_refuses_with_no_cursor_policy ... ok
+test burst::tests::overflow_float_rejected_with_shared_error ... ok
+test burst::tests::overflow_string_rejected_with_shared_error ... ok
+test burst::tests::overflow_u64_rejected_with_shared_error ... ok
+test burst::tests::invoke_matching_fp_resolves ... ok
+test burst::tests::posted_key_lparam_assembly ... ok
+test burst::tests::live_ambiguous_target_reports_candidates ... ok
+test burst::tests::invoke_stale_fp_refused_with_typed_error ... ok
+test burst::tests::scroll_element_bg_error_never_falls_back_to_foreground ... ok
+test burst::tests::live_bad_coordinates_refused_before_posting ... ok
+test burst::tests::live_bg_screen_coords_validated_before_and_after_the_cast ... ok
+test burst::tests::live_click_on_element_resolves_to_uia_pattern ... ok
+test burst::tests::scroll_wheel_flag_data_and_bounds ... ok
+test burst::tests::live_cursor_only_pointer_actions_are_typed_failures ... ok
+test burst::tests::live_drag_and_scroll_are_posted_not_pointer ... ok
+test burst::tests::live_element_click_without_a_pattern_refuses_and_posts_nothing ... ok
+test burst::tests::live_gate_refuses_without_target_or_flags ... ok
+test burst::tests::live_hover_is_the_only_mouse_move ... ok
+test burst::tests::live_message_only_click_and_key_post_without_stealing ... ok
+test burst::tests::live_target_gone_mid_burst_is_typed ... ok
+test burst::tests::live_target_post_delivers_without_stealing ... ok
+test burst::tests::live_type_posts_wm_char_to_the_locked_target ... ok
+test burst::tests::posted_key_dry_run_reports_posted_without_sending ... ok
+test burst::tests::ref_selector_rejected_names_accepted_forms ... ok
+test burst::tests::scroll_axis_h_selects_horizontal_wheel_with_target ... ok
+test burst::tests::stable_empty_region_still_rejected ... ok
+test burst::tests::stable_huge_region_refused_before_grab ... ok
+test burst::tests::stable_region_bound_is_4096 ... ok
+test burst::tests::stable_region_i64_extremes_typed_error ... ok
+test burst::tests::scroll_element_dry_run_assembles_no_wheel ... ok
+test burst::tests::scroll_element_without_pattern_is_typed ... ok
+test burst::tests::scroll_element_rejects_xy_without_mouse ... ok
+test burst::tests::uipi_predicate_matrix ... ok
+test burst::tests::uipi_refusal_text_names_target_and_recovery ... ok
+test burst::tests::sendinput_delivery_and_unknown_delivery_are_refused ... ok
+test burst::tests::set_value_burst_continues_after_failure ... ok
+test burst::tests::vk_of_reports_shift_from_layout_high_byte ... ok
+test burst::tests::set_value_button_has_no_valuepattern ... ok
+test cap::tests::diff_identical_pngs_are_identical ... ok
+test cap::tests::diff_size_mismatch_names_both_sizes ... ok
+test cap::tests::diff_three_by_three_block_reports_exact_bbox_and_count ... ok
+test cap::tests::finalize_accepts_sane_max_px ... ok
+test cap::tests::finalize_rejects_absurd_max_px ... ok
+test cap::tests::finalize_rejects_nonpositive_max_px ... ok
+test burst::tests::set_value_dry_run_leaves_foreground_clean ... ok
+test deadline::tests::bound_reports_a_helper_that_dies_without_a_result ... ok
+test deadline::tests::bound_returns_the_typed_line_when_the_work_overruns ... ok
+test deadline::tests::bound_returns_the_value_when_the_work_finishes ... ok
+test deadline::tests::codes_are_the_documented_vocabulary ... ok
+test deadline::tests::deadline_defaults_when_unset_or_garbage ... ok
+test burst::tests::set_value_missing_element_rejected ... ok
+test deadline::tests::timeout_text_names_code_deadline_cause_and_recovery ... ok
+test deadline::tests::deadline_override_is_clamped_not_unbounded ... ok
+test dxgi::tests::driver_type_for_explicit_adapter_is_unknown ... ok
+test dxgi::tests::matching_size_passes ... ok
+test dxgi::tests::pick_output_clone_rect_handle_device_is_err ... ok
+test dxgi::tests::pick_output_device_name_wins_without_rect_or_hmon ... ok
+test diff::tests::diff_payload_matches_declared_output_schema ... ok
+test dxgi::tests::pick_output_duplicate_size_is_err ... ok
+test dxgi::tests::pick_output_hmon_wins_without_rect ... ok
+test dxgi::tests::pick_output_identity_beats_size_match ... ok
+test dxgi::tests::pick_output_no_match_is_err ... ok
+test dxgi::tests::pick_output_preserves_adapter_pair ... ok
+test dxgi::tests::pick_output_rotated_swap_matches ... ok
+test dxgi::tests::pick_output_unique_size_matches ... ok
+test dxgi::tests::pick_output_exact_rect_wins ... ok
+test dxgi::tests::stale_cache_size_mismatch_rejected ... ok
+test fixture::self_tests::fg_verdict_matrix_covers_skip_and_change ... ok
+test burst::tests::set_value_missing_text_rejected ... ok
+test fixture::self_tests::foreground_outcome_matrix_separates_steal_from_third_party ... ok
+test burst::tests::set_value_not_found_typed ... ok
+test burst::tests::set_value_readonly_typed ... ok
+test fixture::self_tests::gate_fails_on_a_harness_steal_and_never_launders_one_through_churn ... ok
+test fixture::self_tests::gate_rebaselines_third_party_churn_instead_of_blaming_the_harness ... ok
+test burst::tests::set_value_ref_rejected_like_invoke ... ok
+test fixture::self_tests::the_readiness_wait_is_the_only_startup_wait ... ok
+test burst::tests::set_value_reresolve_failure_typed ... ok
+test gate::tests::a_target_switches_to_uia_and_posted_delivery_without_flags ... ok
+test gate::tests::clipboard_write_is_always_refused ... ok
+test gate::tests::default_gate_refuses_every_injecting_verb ... ok
+test gate::tests::flags_buy_nothing_no_foreground_path_exists ... ok
+test gate::tests::no_permits_no_injection_apis ... ok
+test gate::tests::pointer_verbs_refuse_with_no_cursor_policy ... ok
+test gate::tests::refusals_name_the_recovery_in_every_code ... ok
+test hidden::tests::command_line_bare_program_is_historically_quoted ... ok
+test hidden::tests::command_line_escapes_quotes_and_backslashes ... ok
+test hidden::tests::command_line_quotes_args_with_spaces ... ok
+test burst::tests::set_value_stale_fp_refused_with_typed_error ... ok
+test screen::tests::display_one_selects_second_monitor ... ok
+test screen::tests::display_out_of_range_rejected ... ok
+test screen::tests::display_zero_selects_first_monitor ... ok
+test burst::tests::set_value_success_writes_and_never_echoes ... ok
+test screen::tests::monitor_block_carries_per_monitor_rects ... ok
+test screen::tests::overflow_region_elem_rejected_with_shared_error ... ok
+test screen::tests::overflow_region_float_rejected_with_shared_error ... ok
+test screen::tests::overflow_region_u64_rejected_with_shared_error ... ok
+test burst::tests::uia_text_entry_is_refused_by_policy ... ok
+test screen::tests::revalidate_runs_before_capture_and_before_the_element_walk ... ok
+test burst::tests::uipi_background_dry_run_reports_normally_when_not_elevated ... ok
+test burst::tests::uipi_own_process_readable_and_own_window_unblocked ... ok
+test serve::tests::admission_covers_emit_eof_cannot_overtake_response ... ok
+test serve::tests::batch_array_rejected ... ok
+test burst::tests::value_pattern_set_value_replaces_without_keystrokes ... ok
+test serve::tests::clean_eof_exits_zero ... ok
+test serve::tests::dead_client_stops_pump_nonzero ... ok
+test serve::tests::dispatch_send_failure_releases_token_and_admission ... ok
+test serve::tests::do_type_action_schema_declares_element_index_and_expect_fp ... ok
+test serve::tests::do_wait_for_action_schema_declares_expect_fp ... ok
+test serve::tests::cancelled_waiter_never_executes_through_dispatch ... ok
+test burst::tests::verify_true_on_a_no_op_key_reports_unchanged ... ok
+test burst::tests::window_desktop_name_reads_a_real_desktop ... ok
+test cap::tests::legacy_selectors_share_the_target_lock ... ok
+test serve::tests::elements_rejects_overflow_hwnd_with_shared_error ... ok
+test serve::tests::elements_rejects_unknown_arg_like_neighbours ... ok
+test serve::tests::elements_tool_schema_has_expected_input_schema ... ok
+test serve::tests::failing_tool_writer_sets_client_dead_with_cleanup ... ok
+test serve::tests::non_object_arguments_rejected ... ok
+test serve::tests::panic_after_processed_cancel_sends_no_response ... ok
+test serve::tests::panic_emits_internal_error_and_worker_survives ... ok
+test serve::tests::panic_keeps_token_releases_admission ... ok
+test fixture::self_tests::fixture_creates_offscreen_without_activation ... ok
+test serve::tests::parse_error_gets_reply ... ok
+test serve::tests::pump_blocked_reader_exits_zero_on_dead_client ... ok
+test serve::tests::screenshot_absurd_region_edge_refused ... ok
+test serve::tests::screenshot_region_i64_extremes_typed_error ... ok
+test serve::tests::tool_descriptions_declare_the_new_payload_fields ... ok
+test shot::tests::cap_text_bounds_and_flag ... ok
+test shot::tests::compact_entry_carries_documented_keys_only ... ok
+test serve::tests::screenshot_region_grabbed_directly ... ok
+test shot::tests::element_fp_changes_with_invokable ... ok
+test shot::tests::element_fp_changes_with_name ... ok
+test shot::tests::element_fp_excludes_text ... ok
+test shot::tests::element_fp_ignores_geometry ... ok
+test shot::tests::element_fp_is_identity_and_never_state ... ok
+test shot::tests::detail_entry_retains_win_and_hwnd ... ok
+test shot::tests::element_fp_stable_and_identity_sensitive ... ok
+test shot::tests::next_offset_round_trips_through_envelope ... ok
+test shot::tests::rect_change_classifies_translation_and_resize ... ok
+test shot::tests::reported_rect_is_the_post_capture_rect_when_the_window_moved ... ok
+test shot::tests::top_level_key_set_matches_screenshot_block_shape ... ok
+test shot::tests::translation_rect_keeps_the_pre_capture_origin_when_the_recapture_failed ... ok
+test fixture::self_tests::a_window_with_no_composited_frame_is_refused_until_the_wait_sees_one ... ok
+test target::tests::ambiguity_reports_candidates_and_never_picks_one ... ok
+test target::tests::app_id_filter_requires_an_exact_store_value ... ok
+test target::tests::coordinate_math_matches_the_documented_convention ... ok
+test target::tests::gone_and_bad_are_distinct_codes ... ok
+test target::tests::live_app_id_resolves_through_the_property_store ... ok
+test fixture::self_tests::foreground_self_pid_rule_sees_own_fixture ... ok
+test fixture::self_tests::gate_classifies_real_windows_without_touching_them ... ok
+test fixture::self_tests::owned_windows_respond_for_fixture_and_children_only ... ok
+test target::tests::matching_is_and_case_insensitive ... ok
+test fixture::self_tests::the_readiness_wait_refuses_a_window_with_no_frame ... ok
+test target::tests::spec_accepts_selector_string_sugar ... ok
+test target::tests::spec_parses_every_field ... ok
+test target::tests::spec_rejects_unknown_and_empty ... ok
+test tests::in_range_values_still_accepted ... ok
+test tests::non_json_payload_is_error_never_string_result ... ok
+test tests::overflow_float_rejected_with_shared_error ... ok
+test tests::overflow_string_rejected_with_shared_error ... ok
+test tests::overflow_u64_rejected_with_shared_error ... ok
+test tests::region_validator_table ... ok
+test uia::tests::expand_state_names_match_windows_numbering ... ok
+test uia::tests::pager_201st_accepted_stops_with_next_offset ... ok
+test uia::tests::pager_collects_first_page_and_reports_no_more ... ok
+test uia::tests::pager_empty_stream_stays_clean ... ok
+test uia::tests::pager_ignores_unaccepted_without_counting ... ok
+test uia::tests::pager_offset_page_exactly_full_has_no_next ... ok
+test uia::tests::pager_offset_page_reports_next_when_more_remain ... ok
+test uia::tests::pager_offset_past_end_collects_nothing ... ok
+test uia::tests::pager_skips_offset_then_collects ... ok
+test uia::tests::parse_range_value_table ... ok
+test uia::tests::scroll_pattern_args_map_sign_to_small_step ... ok
+test winop::tests::in_range_values_pass_through ... ok
+test winop::tests::list_windows_app_ids_only_when_requested ... ok
+test winop::tests::list_windows_entries_carry_elevated_flag ... ok
+test screen::tests::desktop_screenshot_names_the_elements_window ... ok
+test screen::tests::elements_window_keeps_the_handle_sampled_at_call_start ... ok
+test screen::tests::revalidate_locked_refuses_a_dead_lock ... ok
+test screen::tests::screenshot_target_gone_is_typed ... ok
+test winop::tests::out_of_i32_range_rejected_not_wrapped ... ok
+test screen::tests::window_selector_uses_the_target_lock ... ok
+test serve::tests::elements_legacy_hwnd_uses_the_target_lock ... ok
+test serve::tests::elements_live_detail_keeps_win ... ok
+test serve::tests::elements_live_offscreen_fixture_lists_edit_and_ok ... ok
+test serve::tests::elements_marks_a_control_without_a_rect_offscreen ... ok
+test shot::tests::element_fp_same_control_across_rewalks ... ok
+test shot::tests::win32_offset_skips_leading_controls ... ok
+test target::tests::live_client_conversion_matches_client_to_screen ... ok
+test target::tests::live_lock_resolves_and_revalidates_the_fixture ... ok
+test target::tests::live_lock_survives_the_target_being_backgrounded ... ok
+test target::tests::pid_reuse_with_a_different_creation_time_is_rejected ... ok
+test winop::tests::live_maximize_preserves_state_and_restore_geometry ... ok
+test winop::tests::live_repeated_maximize_restores_original_geometry ... ok
+test winop::tests::maximize_is_refused_even_on_a_message_only_window ... ok
+test winop::tests::maximize_of_an_ordinary_window_is_refused ... ok
+test winop::tests::restore_failure_keeps_recovery_state_and_is_typed ... ok
+test winop::tests::window_legacy_hwnd_uses_the_target_lock ... ok
+
+test result: ok. 229 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 10.83s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test no_refusal_recommends_a_bricked_door ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+
+running 2 tests
+test action_loop_still_refuses_past_the_budget_with_the_typed_code ... ok
+test settle_is_clamped_to_the_remaining_budget_and_frees_the_input_lock ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.11s
+
+
+running 5 tests
+test clipboard_big_readback_truncates_to_cap ... ok
+test clipboard_get_reads_and_set_is_always_refused_live ... ok
+test refused_clipboard_set_leaves_the_clipboard_byte_identical ... ok
+test restore_confirmation_rejects_every_unproven_restore ... ok
+test clipboard_set_is_always_refused_and_touches_nothing ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+
+running 6 tests
+test eof_with_call_in_flight_exits_promptly ... ok
+test two_do_bursts_serialize ... ok
+test cancelled_waiter_never_executes ... ok
+test cancelled_call_sends_no_response ... ok
+test pre_start_cancel_drops_call ... ok
+test inline_call_during_long_call ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.53s
+
+
+running 5 tests
+test instructions_state_the_coordinate_rule_and_refuse_the_escalation_path ... ok
+test instructions_scope_the_fingerprint_to_identity ... ok
+test tool_lines_match_tools_list ... ok
+test every_error_code_is_a_real_code_and_every_real_code_is_listed ... ok
+test the_contract_says_the_pointer_is_not_in_the_pixels ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+
+running 10 tests
+test cursor_structured_has_xyz_screens ... ok
+test do_all_failed_actions_is_a_tool_error ... ok
+test a_native_region_capture_is_scale_one_and_byte_stable ... ok
+test screenshot_unknown_window_is_error_without_image ... ok
+test window_missing_target_is_error ... ok
+test window_unknown_action_is_error ... ok
+test list_windows_structured_is_real_object ... ok
+test tools_list_every_tool_has_real_output_schema ... ok
+test do_partial_failure_stays_a_success_envelope ... ok
+test payload_conforms_to_own_output_schema ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.08s
+
+
+running 3 tests
+test caps_fixture_exposes_every_control_and_a_stamped_log ... ok
+test caps_fixture_log_orders_a_burst_before_the_settle_pause ... ok
+test caps_fixture_records_posted_clicks_and_never_activates ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test hidden_fixture_typing_with_teardown_proof ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 13 tests
+test complete_list_results_carry_caching_hints ... ok
+test completion_metadata_on_complete_results ... ok
+test strict_framing_rejects_batch_bad_jsonrpc_and_scalar ... ok
+test tools_list_modern_carries_result_type ... ok
+test removed_capabilities_are_method_not_found ... ok
+test unsupported_per_request_version_rejected ... ok
+test discover_lists_modern_and_legacy_with_tools_only ... ok
+test every_result_carries_result_type ... ok
+test strict_framing_method_shape_never_dropped ... ok
+test resources_list_answers_when_capability_advertised ... ok
+test removed_handshake_and_ping_are_method_not_found ... ok
+test tools_call_result_type_always ... ok
+test notification_gets_no_response ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.06s
+
+
+running 1 test
+test mcp_skills_roundtrip ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+
+running 12 tests
+test gate_holds_no_permits_and_no_injection_apis ... ok
+test live_read_only_target_capture_keeps_foreground ... ok
+test foreground_gate_matches_the_canonical_burst_gate ... ok
+test forbidden_apis_live_nowhere ... ok
+test foreground_gate_classifies_by_tool_ownership_not_by_change ... ok
+test clipboard_write_is_refused_over_the_wire ... ok
+test malformed_target_is_bad_target ... ok
+test every_acting_tool_declares_target_and_the_gate_flags ... ok
+test gated_burst_refuses_with_typed_codes_and_zero_events ... ok
+test focus_is_refused_with_or_without_the_flag ... ok
+test dead_target_is_a_typed_whole_call_error ... ok
+test window_focus_is_the_only_explicit_focus_and_reports_telemetry ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+
+running 7 tests
+test elements_paging_covers_different_controls ... ok
+test wait_for_element_states ... ok
+test wait_for_element_finds_control_past_first_page ... ok
+test wait_for_element_cross_page_ambiguity_is_an_error ... ok
+test elements_args_rejected_before_any_walk ... ok
+test elements_schema_declares_paging ... ok
+test wait_for_schema_declares_element_kind ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+
+running 5 tests
+test a_capture_reports_the_blank_frame_measurement ... ok
+test a_clamp_that_altered_the_request_says_so ... ok
+test default_captures_are_lossless ... ok
+test a_diff_can_exclude_a_region ... ok
+test a_diff_reports_the_scale_and_image_it_returned ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s
+
+
+running 5 tests
+test monitor_scope_prefers_dxgi_on_interactive_desktop ... ok
+test monitor_scope_serves_requested_display ... ok
+test tests::named_backend_accepts_supported_stacks ... ok
+test tests::named_backend_rejects_empty_capture - should panic ... ok
+test tests::named_backend_rejects_unknown_stack - should panic ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 3 tests
+test scroll_element_drives_uia_pattern_live ... ok
+test scroll_element_rejects_xy_live ... ok
+test schema_declares_p4b_fields ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+
+running 10 tests
+test an_element_wait_reports_the_control_that_satisfied_it ... ok
+test elements_detail_text_and_fp_stability ... ok
+test invoke_state_without_pattern_is_typed_error_no_click ... ok
+test invoke_state_dry_run_validation ... ok
+test fp_is_identity_not_state_across_a_real_state_change ... ok
+test invoke_without_expect_fp_refuses_and_the_one_call_retry_acts ... ok
+test set_value_range_trackbar ... ok
+test invoke_expand_collapse_tree_node ... ok
+test invoke_schema_declares_expand_state ... ok
+test the_fingerprint_prose_states_what_the_hash_proves ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+
+running 13 tests
+test tool_consts_fit_their_byte_budgets ... ok
+test no_description_documents_a_code_that_never_existed ... ok
+test window_action_enum_with_move_resize_conditionals ... ok
+test elements_schema_requires_a_target ... ok
+test every_tool_carries_truthful_annotations ... ok
+test p2a_output_schemas_unchanged_in_shape ... ok
+test do_actions_schema_declares_all_sixteen_types ... ok
+test the_budget_cut_kept_every_load_bearing_claim ... ok
+test the_fingerprint_prose_names_the_three_exclusions ... ok
+test every_action_type_is_classified_and_refused_verbs_say_so ... ok
+test p2a_output_schemas_match_frozen_fixture ... ok
+test screenshot_schema_states_real_bounds ... ok
+test capture_defaults_are_lossless_and_bounded ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+
+running 4 tests
+test a_returned_helper_leaves_no_handle_behind ... ok
+test capture_times_out_typed_and_the_worker_recovers ... ok
+test every_com_entry_point_is_bounded ... ok
+test uia_walk_times_out_typed_and_the_worker_recovers ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+
+running 1 test
+test version_flag_reports_version_and_full_commit ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+

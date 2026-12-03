@@ -114,10 +114,25 @@ message coordinates are signed 16-bit, so anything outside `-32768..32767` is re
 
 Concurrency: 4 workers; only the mutating tools (`do`, `window`) serialize on a shared
 input lock, so a `screenshot` can run while a `do` `wait` sleeps. Long sleeps never block
-`ping`, `initialize`, `tools/list` or a cancellation. Past 8 calls in flight the next one
+`server/discover`, `tools/list` or a cancellation. Past 8 calls in flight the next one
 gets `-32603 Server busy` immediately — it is refused, not queued.
 
 ## Configuration
+
+### Register the stdio server in an MCP client
+
+Every client runs the same stdio command: `npx -y puppet-mcp` (no arguments).
+Only Claude Code and OpenCode document MCP revision 2026-07-28; the other clients
+are UNKNOWN, so do not assume they negotiate it.
+
+| Client | stdio install line | 2026-07-28 documented |
+| --- | --- | --- |
+| Claude Code | add `puppet-mcp` with `{ "type": "stdio", "command": "npx", "args": ["-y", "puppet-mcp"] }` under `mcpServers` in `.mcp.json` | YES — https://code.claude.com/docs/en/mcp.md |
+| OpenCode | add `puppet-mcp` with `{ "type": "local", "command": ["npx", "-y", "puppet-mcp"], "protocol": "auto" }` under `mcp.servers` in `opencode.json` | YES — https://opencode.ai/docs/mcp-servers.md |
+| Codex CLI | register `npx -y puppet-mcp` as a stdio server under `[mcp_servers.<name>]` in `config.toml` | UNKNOWN — https://learn.chatgpt.com/docs/extend/mcp.md |
+| VS Code | add `puppet-mcp` with `{ "type": "stdio", "command": "npx", "args": ["-y", "puppet-mcp"] }` under `mcpServers` in `.mcp.json` | UNKNOWN — https://code.visualstudio.com/docs/agents/reference/mcp-configuration.md |
+| Gemini CLI | register `npx -y puppet-mcp` under `mcpServers` in `~/.gemini/settings.json` | UNKNOWN — https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md |
+| Cursor | UNKNOWN — no primary source, no config shape claimed | UNKNOWN — no URL |
 
 ### Launcher flags (`puppet-mcp`)
 

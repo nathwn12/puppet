@@ -49,8 +49,16 @@ impl Session {
     }
 
     fn call(&mut self, id: i64, method: &str, params: Value) -> Value {
+        let mut p = params.as_object().cloned().unwrap_or_default();
+        p.insert(
+            "_meta".to_string(),
+            serde_json::json!({
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+            }),
+        );
         let frame = serde_json::json!({
-            "jsonrpc": "2.0", "id": id, "method": method, "params": params,
+            "jsonrpc": "2.0", "id": id, "method": method, "params": Value::Object(p),
         });
         let line = serde_json::to_string(&frame).unwrap();
         self.stdin.write_all(line.as_bytes()).expect("write");
@@ -77,19 +85,11 @@ impl Drop for Session {
 
 fn instructions_and_tools() -> (String, Vec<Value>) {
     let mut s = Session::spawn();
-    let init = s.call(
-        1,
-        "initialize",
-        serde_json::json!({
-            "protocolVersion": "2025-06-18",
-            "capabilities": {},
-            "clientInfo": {"name": "contract_truth", "version": "0"},
-        }),
-    );
-    let instructions = init
+    let discover = s.call(1, "server/discover", serde_json::json!({}));
+    let instructions = discover
         .get("instructions")
         .and_then(|v| v.as_str())
-        .unwrap_or_else(|| panic!("initialize must carry instructions, got: {init}"))
+        .unwrap_or_else(|| panic!("server/discover must carry instructions, got: {discover}"))
         .to_string();
     let list = s.call(2, "tools/list", serde_json::json!({}));
     let tools = list
