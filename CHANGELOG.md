@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `tools/call` with an unknown tool name now returns a JSON-RPC `-32602` Invalid params error with no `result`, instead of an in-band tool error.
+- Tool-level error results now carry a conforming `structuredContent` (`{"ok":false,"error":...}`) alongside their content blocks and `isError: true`.
+
+### Changed
+- npm README: correct install and verify commands, document the config-file alternative and list all seven tools. No launcher or engine behaviour change.
+
 ## [8.1.0] - 2026-11-30
 
 ### Added
