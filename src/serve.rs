@@ -952,6 +952,17 @@ fn handle_fast<W: Write>(
             }
         }
         "tools/call" => {
+            let name = v
+                .get("params")
+                .and_then(|p| p.get("name"))
+                .and_then(|n| n.as_str())
+                .unwrap_or("");
+            if !crate::claims::TOOL_LINES
+                .iter()
+                .any(|(known, _)| *known == name)
+            {
+                return write_error(sink, &id, -32602, &format!("Unknown tool: {name}")).is_err();
+            }
             if in_flight.load(Ordering::SeqCst) >= MAX_IN_FLIGHT {
                 return write_error(sink, &id, -32603, "Server busy").is_err();
             }

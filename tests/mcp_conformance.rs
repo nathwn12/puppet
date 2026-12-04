@@ -490,3 +490,59 @@ fn notification_gets_no_response() {
         "notification must not produce an extra line"
     );
 }
+
+#[test]
+fn unknown_tool_is_invalid_params_without_result() {
+    let mut s = Session::spawn();
+    let resp = s.send(&frame(
+        1,
+        "tools/call",
+        serde_json::json!({"name": "definitely_not_a_tool", "arguments": {}}),
+    ));
+    assert!(
+        resp.get("result").is_none(),
+        "unknown tool must not produce a result, got: {resp}"
+    );
+    let err = resp
+        .get("error")
+        .unwrap_or_else(|| panic!("unknown tool must be an error, got: {resp}"));
+    assert_eq!(err.get("code").and_then(|v| v.as_i64()), Some(-32602));
+    assert_eq!(
+        err.get("message").and_then(|v| v.as_str()),
+        Some("Unknown tool: definitely_not_a_tool"),
+        "error message must name the unknown tool, got: {err}"
+    );
+    assert_eq!(resp.get("id"), Some(&Value::from(1)));
+}
+
+#[test]
+fn validation_error_carries_conforming_structured_content() {
+    let mut s = Session::spawn();
+    let resp = s.send(&frame(
+        1,
+        "tools/call",
+        serde_json::json!({"name": "list_windows", "arguments": {"unexpected": 1}}),
+    ));
+    let result = resp
+        .get("result")
+        .unwrap_or_else(|| panic!("validation error is a tool result, got: {resp}"));
+    assert_eq!(result.get("isError"), Some(&Value::from(true)));
+    let content = result
+        .get("content")
+        .and_then(|v| v.as_array())
+        .expect("content array");
+    let text = content[0]
+        .get("text")
+        .and_then(|v| v.as_str())
+        .expect("first content block text");
+    assert!(!text.is_empty(), "validation message must be non-empty");
+    let sc = result
+        .get("structuredContent")
+        .unwrap_or_else(|| panic!("validation error must carry structuredContent, got: {result}"));
+    assert_eq!(sc.get("ok"), Some(&Value::from(false)));
+    assert_eq!(
+        sc.get("error").and_then(|v| v.as_str()),
+        Some(text),
+        "structuredContent.error must equal the content text, got: {sc}"
+    );
+}

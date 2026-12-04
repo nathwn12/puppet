@@ -712,7 +712,11 @@ fn wrapped_text(s: &str) -> String {
 }
 
 fn err_result_text(s: &str) -> String {
-    format!("{{\"content\":[{}],\"isError\":true}}", text_block(s))
+    format!(
+        "{{\"content\":[{}],\"isError\":true,\"structuredContent\":{{\"ok\":false,\"error\":{}}}}}",
+        text_block(s),
+        jstr(s)
+    )
 }
 
 pub(crate) fn wrapped_text_with_image(s: &str, png_b64: &str, mime: &str) -> String {
@@ -743,9 +747,20 @@ pub fn screenshot_ok(blocks: &[String], cmap: &Value) -> String {
 }
 
 /// P2a tool-level failure with pre-rendered content blocks (screenshot
-/// domain errors): text blocks byte-identical, `isError: true`.
+/// domain errors): text blocks byte-identical, `isError: true`, conforming
+/// `structuredContent`.
 pub fn tool_err_blocks(blocks: &[String]) -> String {
-    format!("{{\"content\":[{}],\"isError\":true}}", blocks.join(","))
+    let message = blocks
+        .iter()
+        .filter_map(|b| serde_json::from_str::<Value>(b).ok())
+        .filter_map(|v| v.get("text").and_then(|t| t.as_str()).map(str::to_string))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "{{\"content\":[{}],\"isError\":true,\"structuredContent\":{{\"ok\":false,\"error\":{}}}}}",
+        blocks.join(","),
+        jstr(&message)
+    )
 }
 
 pub(crate) unsafe fn win_text(hwnd: HWND) -> String {
@@ -1446,9 +1461,35 @@ mod tests {
         let out = wrapped_text("not json");
         let v: Value = serde_json::from_str(&out).expect("outer frame");
         assert_eq!(v.get("isError"), Some(&Value::from(true)));
-        assert!(
-            v.get("structuredContent").is_none(),
-            "error envelope carries no string-result structuredContent, got: {v}"
+        assert_eq!(
+            v.get("structuredContent"),
+            Some(&json!({
+                "ok": false,
+                "error": "error: internal: tool payload is not a JSON object or array"
+            })),
+            "error envelope must carry conforming structuredContent, got: {v}"
+        );
+    }
+
+    #[test]
+    fn err_result_text_emits_conforming_structured_content() {
+        let out = err_result_text("boom");
+        let v: Value = serde_json::from_str(&out).expect("outer frame");
+        assert_eq!(v.get("isError"), Some(&Value::from(true)));
+        assert_eq!(
+            v.get("structuredContent"),
+            Some(&json!({"ok": false, "error": "boom"}))
+        );
+    }
+
+    #[test]
+    fn tool_err_blocks_emits_conforming_structured_content() {
+        let out = tool_err_blocks(&[text_block("nope"), text_block("later")]);
+        let v: Value = serde_json::from_str(&out).expect("outer frame");
+        assert_eq!(v.get("isError"), Some(&Value::from(true)));
+        assert_eq!(
+            v.get("structuredContent"),
+            Some(&json!({"ok": false, "error": "nope\nlater"}))
         );
     }
 }
