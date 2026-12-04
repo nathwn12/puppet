@@ -51,6 +51,9 @@ jobs:
       # byte-identical to the ones release.yml used to run.
       - name: resolve dispatch inputs
         shell: pwsh
+        env:
+          INPUT_PACKAGE: ${{ inputs.package }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
           $pkg = $env:INPUT_PACKAGE.Trim()
