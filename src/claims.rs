@@ -1,34 +1,13 @@
-/// The seven tools, one line each, in `tools_list_result` order.
-pub const TOOL_LINES: [(&str, &str); 7] = [
-    (
-        "screenshot",
-        "capture the whole virtual desktop (display=-1), one monitor, a window (window=<selector> or target={...}) or a region, without activating the window; returns the image, source{x,y,w,h}, scale, the monitor list and the image-to-screen formula",
-    ),
-    (
-        "diff",
-        "compare two captures (base/next: window selector, file path or the previous capture) pixel by pixel; returns changed, total, ratio, bbox, identical and the optional diff image",
-    ),
-    (
-        "list_windows",
-        "read-only visible top-level windows (hwnd/pid/exe/title/rects/elevated); never changes focus",
-    ),
-    (
-        "window",
-        "move|resize|minimize|restore|close|topmost by selector, hwnd or target, all no-steal (SWP_NOACTIVATE / SW_SHOWMINNOACTIVE); focus and maximize are refused with no_foreground_policy because they take the foreground or cover a monitor",
-    ),
-    (
-        "do",
-        "BURST tool: one call runs an ordered actions[] batch against one target through UIA patterns first, then PostMessage/SendMessage; per-action ok, never aborts the rest",
-    ),
-    ("cursor", "read-only cursor position plus monitor rects"),
-    (
-        "elements",
-        "read-only structured UI elements for a window (target/title/hwnd; zero pixels, no focus change); each entry carries ref, fp, rect, offscreen and invokable",
-    ),
+/// The four tools, one line each, in `tools_list_result` order.
+pub const TOOL_LINES: [(&str, &str); 4] = [
+    ("list_windows", "visible top-level windows (hwnd/pid/exe/title/rects/dpi); never changes focus"),
+    ("elements", "structured UI elements for one locked window; each entry carries ref and fp"),
+    ("screenshot", "window or region capture (jpeg by default) with a compact coordinate map; never activates the window"),
+    ("do", "lite batch (invoke/click/type/key/set_value/move_window/resize_window/wait_for) against one locked target"),
 ];
 
 /// Which space a coordinate is in. The single rule every tool obeys.
-pub const COORD_RULE: &str = "`do` x/y under a `target` are CLIENT-area physical pixels of that window, used as given; without a target they are virtual-desktop SCREEN pixels, converted with ScreenToClient; rects from `elements` and `list_windows` are always SCREEN pixels; a screenshot image pixel maps to screen with screen_x = source.x + round((img_x + 0.5) * source.w / image.w) and the same for y";
+pub const COORD_RULE: &str = "do x/y under a target are client pixels, except move_window/resize_window, which take screen pixels; elements and list_windows rects are screen pixels; a screenshot pixel maps with screen_x = source.x + round((img_x + 0.5) * source.w / image.w) and the same for y";
 
 /// Every code the server can emit, one entry each. The authoritative list:
 /// a code that is not here does not exist, and a code that is here is
@@ -38,26 +17,31 @@ pub const ERROR_CODES: &[&str] = &[
     "ambiguous_window",
     "background_unavailable",
     "bad_coordinates",
-    "bad_display",
+    "bad_action",
+    "bad_fmt",
     "bad_out",
     "bad_region",
     "bad_target",
     "bad_window",
     "burst_budget_exceeded",
+    "cancelled",
     "capture_failed",
     "capture_timeout",
     "capture_unavailable",
     "empty_crop",
     "expect_fp_required",
-    "no_clipboard_policy",
+    "internal",
     "no_cursor_policy",
     "no_foreground_policy",
     "offscreen_element",
+    "quality_clamped",
+    "quality_ignored",
     "size_mismatch",
     "stale_ref",
     "target_gone",
     "target_required",
     "uia_timeout",
+    "unsupported_verb",
     "uipi_blocked",
     "window_minimized",
 ];
@@ -71,25 +55,15 @@ pub const ERROR_CODES: &[&str] = &[
 /// delivered) or `refused` (no flag unlocks it). A verb with two rows takes
 /// both paths; the `refused` row of such a verb is its element form.
 pub const REFUSALS: &[(&str, &str, &str)] = &[
-    ("move", "refused", "no_cursor_policy"),
+    ("invoke", "pattern", "target_required"),
     ("click", "posted", "no_cursor_policy"),
     ("click", "pattern", "target_required"),
-    ("down", "posted", "no_cursor_policy"),
-    ("up", "posted", "no_cursor_policy"),
-    ("drag", "posted", "no_cursor_policy"),
-    ("scroll", "posted", "no_cursor_policy"),
-    ("scroll", "pattern", "target_required"),
     ("type", "posted", "target_required"),
-    ("type", "refused", "background_unavailable"),
     ("key", "posted", "target_required"),
-    ("hotkey", "posted", "target_required"),
-    ("wait", "read", ""),
-    ("wait_for", "read", ""),
-    ("focus_window", "refused", "no_foreground_policy"),
-    ("invoke", "pattern", "target_required"),
     ("set_value", "refused", "background_unavailable"),
-    ("clipboard_set", "refused", "no_clipboard_policy"),
-    ("clipboard_get", "read", ""),
+    ("move_window", "posted", "target_required"),
+    ("resize_window", "posted", "target_required"),
+    ("wait_for", "read", ""),
 ];
 
 /// The invariants (I1–I6), as an agent reads them.
@@ -141,11 +115,11 @@ pub const LIMITS: &[(&str, &str)] = &[
     ),
     (
         "clipboard",
-        "clipboard_get truncates text past 1048576 chars and reports truncated:true",
+        "clipboard_get is not a lite verb: it is refused with unsupported_verb and never reads the clipboard",
     ),
     (
         "pointer",
-        "the pointer is never in the pixels - neither capture backend composites it; `cursor{x,y}` is a position report",
+        "the pointer is never in the pixels",
     ),
     (
         "ime",
@@ -180,74 +154,5 @@ pub const LIMITS: &[(&str, &str)] = &[
 /// The usage contract a client that has never seen this server reads first.
 /// Assembled from the consts above; no claim is typed twice.
 pub fn instructions() -> String {
-    let mut s = String::new();
-    s.push_str(
-        "puppet desktop-control MCP (Windows). Background-safe by default: every acting tool \
-         takes a `target` selector {hwnd?,pid?,exe?,appId?,titleContains?,className?} that \
-         resolves ONE window for the call and is revalidated before every action. No cursor \
-         movement, no keyboard injection into the owner's session, no focus stealing, no raised \
-         window, whether the target is foreground or alt-tabbed. An ambiguous or vanished target \
-         is a typed error (ambiguous_target / target_gone). There is no escalation path: the \
-         allow_foreground:true, allow_cursor:true and allow_clipboard:true options are accepted by \
-         the schema and refused by the policy, so a refused call touches nothing.\n",
-    );
-
-    s.push_str("\nTools (one line each):\n");
-    for (name, line) in TOOL_LINES {
-        s.push_str(&format!("- {name}: {line}\n"));
-    }
-
-    s.push_str(&format!("\nCoordinates: {COORD_RULE}.\n"));
-
-    s.push_str("\nVerbs by delivery class:\n");
-    for class in ["posted", "pattern", "read", "refused"] {
-        let verbs: Vec<String> = REFUSALS
-            .iter()
-            .filter(|(_, c, _)| *c == class)
-            .map(|(verb, c, code)| {
-                let element_form = *c == "pattern"
-                    || (*c == "refused"
-                        && REFUSALS
-                            .iter()
-                            .any(|(v, oc, _)| v == verb && *oc != "refused"));
-                let name = if element_form {
-                    format!("{verb} with an element")
-                } else {
-                    verb.to_string()
-                };
-                if *c == "refused" {
-                    format!("{name} ({code})")
-                } else {
-                    name
-                }
-            })
-            .collect();
-        let meaning = match class {
-            "posted" => "window messages to the locked target",
-            "pattern" => "UIA patterns on the locked target",
-            "read" => "nothing is delivered",
-            _ => "no flag unlocks them",
-        };
-        s.push_str(&format!("- {class} ({meaning}): {}\n", verbs.join(", ")));
-    }
-
-    s.push_str("\nInvariants:\n");
-    for (id, line) in INVARIANTS {
-        s.push_str(&format!("- {id}: {line}\n"));
-    }
-
-    s.push_str("\nLimits:\n");
-    for (name, line) in LIMITS {
-        s.push_str(&format!("- {name}: {line}\n"));
-    }
-
-    s.push_str(&format!(
-        "\nError codes (every code the server can emit): {}.\n",
-        ERROR_CODES.join(", ")
-    ));
-    s.push_str(
-        "dry_run=true validates exactly like the live call (every policy refusal included) but \
-         posts nothing.",
-    );
-    s
+    "puppet desktop-control MCP (Windows). Lock one target window per call, revalidated before every action; no focus steal, no pointer move, no clipboard write, and no foreground fallback; the pointer is never in the pixels.\nCoordinates: do x/y under a target are client pixels, except move_window/resize_window, which take screen pixels; elements and list_windows rects are screen pixels; a screenshot pixel maps with screen_x = source.x + round((img_x + 0.5) * source.w / image.w) and the same for y.".to_string()
 }

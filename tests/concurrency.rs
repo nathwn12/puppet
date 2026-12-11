@@ -96,7 +96,7 @@ fn do_wait_frame(id: i64, ms: i64) -> Value {
         "method": "tools/call",
         "params": {
             "name": "do",
-            "arguments": {"actions": [{"type": "wait", "ms": ms}]},
+            "arguments": {"actions": [{"type": "wait_for", "kind": "window_appear", "selector": "no-such-window-p1b", "timeout_ms": ms}]},
         },
     })
 }

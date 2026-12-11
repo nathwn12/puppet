@@ -99,9 +99,7 @@ fn assert_caps(result: &Value, what: &str) {
     assert_eq!(
         result.get("capabilities"),
         Some(&serde_json::json!({
-            "tools": {"listChanged": false},
-            "resources": {},
-            "extensions": {"io.modelcontextprotocol/skills": {}}
+            "tools": {"listChanged": false}
         })),
         "{what} capabilities mismatch, got: {result}"
     );
@@ -115,6 +113,14 @@ fn assert_server_version(result: &Value, what: &str) {
             .and_then(|v| v.as_str()),
         Some("puppet"),
         "{what} serverInfo.name must be puppet, got: {result}"
+    );
+    assert_eq!(
+        result
+            .get("serverInfo")
+            .and_then(|i| i.get("title"))
+            .and_then(|v| v.as_str()),
+        Some("Puppet Flash"),
+        "{what} serverInfo.title must be Puppet Flash, got: {result}"
     );
     assert_eq!(
         result
@@ -148,7 +154,7 @@ fn initialize_version_matrix() {
     for (n, req, echo) in [
         (1, "2025-06-18", "2025-06-18"),
         (2, "2025-11-25", "2025-11-25"),
-        (3, "2026-07-28", "2025-11-25"),
+        (3, "2026-07-28", "2026-07-28"),
         (4, "2099-01-01", "2025-11-25"),
     ] {
         let resp = s.send(&frame(n, "initialize", init_params(req)));
@@ -354,6 +360,38 @@ fn tools_call_result_type_modern_only() {
 }
 
 #[test]
+fn modern_tool_error_keeps_its_text_content() {
+    let mut s = Session::spawn();
+    let params = meta_params(serde_json::json!({
+        "name": "list_windows",
+        "arguments": {"unexpected": 1},
+    }));
+    let resp = s.send(&frame(5, "tools/call", params));
+    let result = resp
+        .get("result")
+        .expect("modern validation error is a tool result");
+    assert_eq!(result.get("isError"), Some(&Value::from(true)));
+    let content = result
+        .get("content")
+        .and_then(|v| v.as_array())
+        .expect("content array");
+    let text = content
+        .iter()
+        .find_map(|b| b.get("text").and_then(|t| t.as_str()))
+        .expect("modern error must keep its text block");
+    assert!(!text.is_empty(), "modern error text must be non-empty");
+    let sc = result
+        .get("structuredContent")
+        .expect("modern error carries structuredContent");
+    assert_eq!(sc.get("ok"), Some(&Value::from(false)));
+    assert_eq!(
+        sc.get("error").and_then(|v| v.as_str()),
+        Some(text),
+        "structuredContent.error must equal the kept text, got: {sc}"
+    );
+}
+
+#[test]
 fn unsupported_per_request_version_rejected() {
     let mut s = Session::spawn();
     let mut m = serde_json::Map::new();
@@ -408,36 +446,17 @@ fn assert_invalid_request(resp: &Value, what: &str) {
 }
 
 #[test]
-fn resources_list_answers_when_capability_advertised() {
+fn resources_list_is_method_not_found_when_not_advertised() {
     let mut s = Session::spawn();
     let init = s.send(&frame(1, "initialize", init_params("2025-11-25")));
-    assert!(
-        init.get("result").is_some(),
-        "initialize must succeed, got: {init}"
-    );
+    assert!(init.get("result").is_some(), "initialize must succeed, got: {init}");
+    let caps = init["result"]["capabilities"].clone();
+    assert!(caps.get("resources").is_none(), "resources must not be advertised: {caps}");
     let resp = s.send(&frame(2, "resources/list", serde_json::json!({})));
-    let result = resp
-        .get("result")
-        .unwrap_or_else(|| panic!("resources/list must not be Method not found, got: {resp}"));
-    let resources = result
-        .get("resources")
-        .and_then(|v| v.as_array())
-        .expect("resources/list needs a resources array");
-    assert!(
-        !resources.is_empty(),
-        "resources capability is advertised; list the embedded skill resources"
-    );
-    for r in resources {
-        assert!(
-            r.get("uri").and_then(|v| v.as_str()).is_some(),
-            "resource needs uri: {r}"
-        );
-        assert!(
-            r.get("name").and_then(|v| v.as_str()).is_some(),
-            "resource needs name: {r}"
-        );
-    }
+    let err = resp.get("error").expect("resources/list must error");
+    assert_eq!(err.get("code").and_then(|v| v.as_i64()), Some(-32601), "got: {resp}");
 }
+
 
 #[test]
 fn strict_framing_rejects_batch_bad_jsonrpc_and_scalar() {

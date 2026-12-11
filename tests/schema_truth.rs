@@ -7,22 +7,14 @@ use serde_json::{Map, Value};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
-const ACTION_TYPES: [&str; 16] = [
+const ACTION_TYPES: [&str; 8] = [
     "click",
-    "clipboard_get",
-    "clipboard_set",
-    "down",
-    "drag",
-    "focus_window",
-    "hotkey",
     "invoke",
     "key",
-    "move",
-    "scroll",
+    "move_window",
+    "resize_window",
     "set_value",
     "type",
-    "up",
-    "wait",
     "wait_for",
 ];
 
@@ -219,7 +211,7 @@ fn variant_types(v: &Map<String, Value>) -> Vec<String> {
 #[test]
 fn every_tool_carries_truthful_annotations() {
     let tools = list_tools();
-    assert_eq!(tools.len(), 7, "seven tools expected");
+    assert_eq!(tools.len(), 4, "four tools expected");
     for t in &tools {
         let o = t.as_object().expect("tool object");
         let name = o.get("name").and_then(|n| n.as_str()).unwrap_or("?");
@@ -253,12 +245,17 @@ fn every_tool_carries_truthful_annotations() {
         );
         assert!(!open, "{name} never touches the open world");
         match name {
-            "screenshot" | "diff" | "list_windows" | "cursor" | "elements" => {
+            "screenshot" => {
+                assert!(!ro, "{name} writes to out, so it is not read-only");
+                assert!(dest, "{name} can replace a file with overwrite:true");
+                assert!(!idem, "{name} is not idempotent (an existing out refuses)");
+            }
+            "list_windows" | "elements" => {
                 assert!(ro, "{name} is read-only");
                 assert!(!dest, "{name} is not destructive");
                 assert!(idem, "{name} is idempotent");
             }
-            "window" | "do" => {
+            "do" => {
                 assert!(!ro, "{name} mutates");
                 assert!(dest, "{name} is destructive");
                 assert!(!idem, "{name} is not idempotent");
@@ -269,7 +266,7 @@ fn every_tool_carries_truthful_annotations() {
 }
 
 #[test]
-fn do_actions_schema_declares_all_sixteen_types() {
+fn do_actions_schema_declares_all_lite_types() {
     let tools = list_tools();
     let t = tool(&tools, "do");
     let schema = input_schema(t);
@@ -288,7 +285,7 @@ fn do_actions_schema_declares_all_sixteen_types() {
     want.sort();
     assert_eq!(
         types, want,
-        "do.actions.items must cover exactly the 16 runtime types"
+        "do.actions.items must cover exactly the 8 lite runtime types"
     );
     for v in &variants {
         let req = v
@@ -300,55 +297,114 @@ fn do_actions_schema_declares_all_sixteen_types() {
             "variant must require type, got: {v:?}"
         );
     }
-    let desktop = &schema["properties"]["desktop"];
-    assert!(
-        serde_json::to_string(desktop).unwrap().contains("hidden"),
-        "do.desktop must declare the hidden enum value, got: {desktop}"
-    );
-}
-
-#[test]
-fn window_action_enum_with_move_resize_conditionals() {
-    let tools = list_tools();
-    let t = tool(&tools, "window");
-    let schema = input_schema(t);
-    let action = &schema["properties"]["action"];
-    let mut kinds: Vec<String> = action
-        .get("enum")
-        .and_then(|e| e.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    kinds.sort();
-    assert_eq!(
-        kinds,
-        ["close", "focus", "maximize", "minimize", "move", "resize", "restore", "topmost"],
-        "window.action must enumerate the 8 runtime actions"
-    );
-    // Root combinators are rejected by MCP 2026-07-28 clients: the move and
-    // resize conditions live in the description, and the handler enforces them.
-    let desc = t
-        .get("description")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-    assert!(
-        desc.contains("move requires x and y"),
-        "window description must state the move condition, got: {desc}"
-    );
-    assert!(
-        desc.contains("resize requires width and height"),
-        "window description must state the resize condition, got: {desc}"
-    );
-    for key in ["x", "y", "width", "height"] {
+    for gone in ["desktop", "background", "background_args", "allow_foreground", "allow_cursor", "allow_clipboard"] {
         assert!(
-            schema["properties"].get(key).is_some(),
-            "window schema must keep the {key} argument"
+            schema["properties"].get(gone).is_none(),
+            "do schema must not declare the removed {gone} argument"
         );
     }
 }
+
+
+fn quoted_before(fragment: &str, marker: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = fragment;
+    while let Some(i) = rest.find(marker) {
+        let tail = &rest[i + marker.len()..];
+        if let Some(end) = tail.find(')') {
+            found.extend(quoted(&tail[..end]));
+        }
+        rest = &rest[i + marker.len()..];
+    }
+    found
+}
+
+#[test]
+fn runtime_verb_set_matches_tool_do_schema_both_directions() {
+    let tools = list_tools();
+    let t = tool(&tools, "do");
+    let items = &input_schema(t)["properties"]["actions"]["items"];
+    let root = Value::Object(t.clone());
+    let mut schema_types: Vec<String> = union_variants(items, &root)
+        .iter()
+        .flat_map(|v| variant_types(v))
+        .collect();
+    schema_types.sort();
+    schema_types.dedup();
+    let src = include_str!("../src/burst.rs");
+    let prod = src.split("#[cfg(test)]").next().expect("burst prod part");
+    let start = prod
+        .find("fn action_allowed_keys")
+        .expect("burst must declare action_allowed_keys");
+    let after = &prod[start..];
+    let end = after.find("\nfn base_entry").expect("action_allowed_keys body");
+    let body = &after[..end];
+    let mut allowed: Vec<String> = Vec::new();
+    for line in body.lines() {
+        if let Some(at) = line.find("=>") {
+            allowed.extend(quoted(&line[..at]));
+        }
+    }
+    allowed.sort();
+    allowed.dedup();
+    assert_eq!(
+        allowed, schema_types,
+        "action_allowed_keys verbs must equal TOOL_DO variants in both directions"
+    );
+    let mut dispatch: Vec<String> = Vec::new();
+    {
+        let mut rest = prod;
+        while let Some(i) = rest.find("typ == \"") {
+            let tail = &rest[i + "typ == \"".len()..];
+            let stop = tail.find('"').expect("closing quote");
+            dispatch.push(tail[..stop].to_string());
+            rest = &tail[stop..];
+        }
+    }
+    dispatch.extend(quoted_before(prod, "matches!(typ,"));
+    dispatch.sort();
+    dispatch.dedup();
+    assert_eq!(
+        dispatch, schema_types,
+        "burst dispatch verbs must equal TOOL_DO variants in both directions"
+    );
+    for alias in ["move", "resize"] {
+        assert!(!allowed.iter().any(|v| v == alias), "{alias} must not be allowed");
+        assert!(!dispatch.iter().any(|v| v == alias), "{alias} must not dispatch");
+        assert!(!schema_types.iter().any(|v| v == alias), "{alias} must not be declared");
+    }
+}
+
+#[test]
+fn move_resize_verbs_live_in_do_lite() {
+    let tools = list_tools();
+    let t = tool(&tools, "do");
+    let schema = input_schema(t);
+    let items = &schema["properties"]["actions"]["items"];
+    let root = Value::Object(t.clone());
+    let variants = union_variants(items, &root);
+    let fin = |typ: &str| {
+        variants
+            .iter()
+            .find(|v| variant_types(v).iter().any(|x| x == typ))
+            .unwrap_or_else(|| panic!("do must declare a {typ} variant"))
+    };
+    let mv = fin("move_window");
+    for k in ["x", "y"] {
+        assert!(
+            mv["properties"].get(k).is_some(),
+            "move_window must declare {k}"
+        );
+    }
+    let rz = fin("resize_window");
+    for k in ["width", "height"] {
+        assert!(
+            rz["properties"].get(k).is_some(),
+            "resize_window must declare {k}"
+        );
+    }
+}
+
 
 #[test]
 fn screenshot_schema_states_real_bounds() {
@@ -380,10 +436,8 @@ fn screenshot_schema_states_real_bounds() {
         "region must declare length 4, got: {region}"
     );
     for (k, want) in [
-        ("display", "integer"),
         ("grid", "boolean"),
         ("allow_crop_fallback", "boolean"),
-        ("elements", "boolean"),
     ] {
         let s = serde_json::to_string(&schema["properties"][k]).unwrap();
         assert!(
@@ -391,26 +445,40 @@ fn screenshot_schema_states_real_bounds() {
             "screenshot.{k} must declare {want}, got: {s}"
         );
     }
+    let overwrite = serde_json::to_string(&schema["properties"]["overwrite"]).unwrap();
+    assert!(
+        overwrite.contains("boolean"),
+        "screenshot.overwrite must declare boolean, got: {overwrite}"
+    );
+    for gone in ["display", "elements"] {
+        assert!(
+            schema["properties"].get(gone).is_none(),
+            "screenshot.{gone} is removed in the lite surface"
+        );
+    }
+    let max_px = serde_json::to_string(&schema["properties"]["max_px"]).unwrap();
+    assert!(
+        max_px.contains("\"maximum\":1280") || max_px.contains("\"maximum\": 1280"),
+        "screenshot.max_px must cap at 1280, got: {max_px}"
+    );
 }
 
 #[test]
-fn capture_defaults_are_lossless_and_bounded() {
+fn capture_defaults_are_jpeg_and_bounded() {
     let tools = list_tools();
     let shot = input_schema(tool(&tools, "screenshot"));
     assert_eq!(
         shot["properties"]["fmt"].get("default"),
-        Some(&Value::from("png")),
-        "screenshot.fmt must default to png (W3.2)"
+        Some(&Value::from("jpeg")),
+        "screenshot.fmt must default to jpeg"
     );
-    for name in ["screenshot", "diff"] {
-        let schema = input_schema(tool(&tools, name));
-        assert_eq!(
-            schema["properties"]["max_px"].get("default"),
-            Some(&Value::from(1280)),
-            "{name}.max_px must default to 1280 (A3)"
-        );
-    }
+    assert_eq!(
+        shot["properties"]["max_px"].get("default"),
+        Some(&Value::from(800)),
+        "screenshot.max_px must default to 800"
+    );
 }
+
 
 #[test]
 fn elements_schema_requires_a_target() {
@@ -424,8 +492,8 @@ fn elements_schema_requires_a_target() {
         .and_then(|v| v.as_str())
         .unwrap_or_default();
     assert!(
-        desc.contains("One of title, hwnd or target is required"),
-        "elements description must state the target requirement, got: {desc}"
+        !desc.is_empty() && desc.matches('.').count() == 1,
+        "elements description must be one sentence, got: {desc}"
     );
     for key in ["title", "hwnd", "target"] {
         assert!(
@@ -452,19 +520,6 @@ fn p2a_output_schemas_unchanged_in_shape() {
         ),
         ("list_windows", &["windows"]),
         (
-            "diff",
-            &[
-                "ok",
-                "changed",
-                "total",
-                "ratio",
-                "identical",
-                "base",
-                "next",
-            ],
-        ),
-        ("window", &["ok"]),
-        (
             "do",
             &[
                 "results",
@@ -476,7 +531,6 @@ fn p2a_output_schemas_unchanged_in_shape() {
                 "focus_after",
             ],
         ),
-        ("cursor", &["x", "y", "screens"]),
         (
             "elements",
             &[
@@ -534,16 +588,8 @@ fn p2a_output_schemas_match_frozen_fixture() {
             names.sort();
             names
         },
-        [
-            "cursor",
-            "diff",
-            "do",
-            "elements",
-            "list_windows",
-            "screenshot",
-            "window"
-        ],
-        "fixture must pin exactly the seven tools"
+        ["do", "elements", "list_windows", "screenshot"],
+        "fixture must pin exactly the four lite tools"
     );
     let tools = list_tools();
     for (name, want) in frozen {
@@ -559,7 +605,7 @@ fn p2a_output_schemas_match_frozen_fixture() {
 }
 
 #[test]
-fn every_action_type_is_classified_and_refused_verbs_say_so() {
+fn every_lite_action_type_is_classified() {
     let tools = list_tools();
     let do_desc = tool(&tools, "do")
         .get("description")
@@ -574,31 +620,7 @@ fn every_action_type_is_classified_and_refused_verbs_say_so() {
             "claims REFUSALS must classify {verb}"
         );
     }
-
-    for row in rows.iter().filter(|r| r[1] == "refused") {
-        let (verb, code) = (&row[0], &row[2]);
-        let mut documented = false;
-        for (at, _) in do_desc.match_indices(verb.as_str()) {
-            let before = do_desc[..at].chars().next_back();
-            let after = do_desc[at + verb.len()..].chars().next();
-            let word =
-                |c: Option<char>| c.map(|c| c.is_alphanumeric() || c == '_').unwrap_or(false);
-            if word(before) || word(after) {
-                continue;
-            }
-            let lo = at.saturating_sub(160);
-            let hi = (at + verb.len() + 160).min(do_desc.len());
-            let window = do_desc[lo..hi].to_lowercase();
-            if window.contains("refus") && window.contains(code.as_str()) {
-                documented = true;
-                break;
-            }
-        }
-        assert!(
-            documented,
-            "do's description must call {verb} refused with {code} (W1.3)"
-        );
-    }
+    assert!(!do_desc.is_empty(), "do must carry a description");
 }
 
 #[test]
@@ -628,16 +650,13 @@ fn no_description_documents_a_code_that_never_existed() {
     }
 }
 
-const TOOL_BUDGETS: [(&str, usize); 7] = [
+const TOOL_BUDGETS: [(&str, usize); 4] = [
     ("screenshot", 4000),
-    ("diff", 2800),
     ("list_windows", 1400),
-    ("window", 3000),
-    ("do", 12000),
-    ("cursor", 700),
+    ("do", 6000),
     ("elements", 3200),
 ];
-const BUDGET_SUM: usize = 26700;
+const BUDGET_SUM: usize = 9500;
 
 fn tool_const(name: &str) -> String {
     let src = std::fs::read_to_string(
@@ -685,7 +704,7 @@ fn tool_consts_fit_their_byte_budgets() {
 }
 
 #[test]
-fn the_budget_cut_kept_every_load_bearing_claim() {
+fn the_lite_surface_keeps_the_load_bearing_claims() {
     let mut s = Session::spawn();
     let init = s.call(
         1,
@@ -701,8 +720,13 @@ fn the_budget_cut_kept_every_load_bearing_claim() {
         .and_then(|v| v.as_str())
         .expect("initialize must carry instructions")
         .to_string();
+    assert!(
+        instructions.lines().count() <= 5,
+        "instructions must be at most 5 lines, got: {instructions:?}"
+    );
     let list = s.call(2, "tools/list", serde_json::json!({}));
     let tools = list["tools"].as_array().expect("tools/list tools").clone();
+    assert_eq!(tools.len(), 4, "four lite tools expected");
     let do_desc = tools
         .iter()
         .find(|t| t["name"] == "do")
@@ -723,69 +747,51 @@ fn the_budget_cut_kept_every_load_bearing_claim() {
             .collect::<Vec<_>>()
             .join("\n")
     );
-
     let coord = claims_const("COORD_RULE");
     assert!(
         surface.contains(&coord),
-        "the byte cut must not drop the coordinate rule"
+        "the lite surface must not drop the coordinate rule"
     );
-    let i1 = claims_rows("INVARIANTS", 2)
-        .into_iter()
-        .find(|r| r[0] == "I1")
-        .expect("I1 must be claimed");
     assert!(
-        surface.contains(&i1[1]),
-        "the byte cut must not drop the no-SendInput invariant"
+        surface.contains("no focus steal"),
+        "the lite surface must keep the no-steal claim"
     );
-    for row in claims_rows("LIMITS", 2) {
-        match row[0].as_str() {
-            "ok_vs_effect" => assert!(
-                surface.contains(&row[1]),
-                "the byte cut must not drop the effect semantics"
-            ),
-            "wait_for" => assert!(
-                surface.contains(&row[1]),
-                "the byte cut must not drop the satisfied-vs-ok reading"
-            ),
-            _ => {}
-        }
-    }
     assert!(
-        do_desc.contains("expect_fp") && elements_desc.contains("expect_fp"),
-        "do and elements must both state the expect_fp requirement"
+        surface.contains("the pointer is never in the pixels"),
+        "the lite surface must keep the pointer claim"
+    );
+    assert!(
+        do_desc.contains("expect_fp") && elements_desc.contains("fingerprint"),
+        "do must state expect_fp and elements must state fingerprint"
     );
     for row in claims_rows("REFUSALS", 3) {
-        if row[1] != "refused" {
-            continue;
-        }
         assert!(
-            do_desc.contains(&row[0]) && do_desc.contains(&row[2]),
-            "do's description must keep the refusal {verb} -> {code}",
-            verb = row[0],
-            code = row[2]
+            ACTION_TYPES.contains(&row[0].as_str()),
+            "REFUSALS must classify only lite verbs, got: {row:?}"
         );
     }
 }
 
+
 #[test]
-fn the_fingerprint_prose_names_the_three_exclusions() {
+fn the_fingerprint_prose_names_the_fingerprint() {
     let tools = list_tools();
-    for name in ["elements", "do"] {
-        let t = tool(&tools, name);
-        let desc = t
-            .get("description")
-            .and_then(|d| d.as_str())
-            .unwrap_or_else(|| panic!("{name} must carry a description"));
-        for exclusion in ["rect", "text", "state"] {
-            assert!(
-                desc.contains(exclusion),
-                "{name}'s description must name {exclusion} as excluded from fp, got: {desc}"
-            );
-        }
-        assert!(
-            desc.contains("same control"),
-            "{name}'s description must state the consequence of a match: the same control, \
-             not the same condition, got: {desc}"
-        );
-    }
+    let elements = tool(&tools, "elements");
+    let desc = elements
+        .get("description")
+        .and_then(|d| d.as_str())
+        .unwrap_or_else(|| panic!("elements must carry a description"));
+    assert!(
+        desc.contains("fingerprint") && desc.contains("ref"),
+        "elements description must name ref and fingerprint, got: {desc}"
+    );
+    let do_tool = tool(&tools, "do");
+    let do_desc = do_tool
+        .get("description")
+        .and_then(|d| d.as_str())
+        .unwrap_or_else(|| panic!("do must carry a description"));
+    assert!(
+        do_desc.contains("expect_fp"),
+        "do description must name expect_fp, got: {do_desc}"
+    );
 }

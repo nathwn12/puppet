@@ -104,20 +104,12 @@ fn list_tools() -> Vec<Value> {
 #[test]
 fn tools_list_every_tool_has_real_output_schema() {
     let tools = list_tools();
-    assert_eq!(tools.len(), 7, "seven tools expected, got: {tools:?}");
+    assert_eq!(tools.len(), 4, "four tools expected, got: {tools:?}");
     let names: Vec<&str> = tools
         .iter()
         .filter_map(|t| t.get("name").and_then(|n| n.as_str()))
         .collect();
-    for want in [
-        "screenshot",
-        "diff",
-        "list_windows",
-        "window",
-        "do",
-        "cursor",
-        "elements",
-    ] {
+    for want in ["screenshot", "list_windows", "do", "elements"] {
         assert!(
             names.contains(&want),
             "tools/list must contain {want}, got: {names:?}"
@@ -186,27 +178,6 @@ fn list_windows_structured_is_real_object() {
 }
 
 #[test]
-fn cursor_structured_has_xyz_screens() {
-    let mut s = Session::spawn();
-    let r = s.result(3, "cursor", serde_json::json!({}));
-    assert_eq!(r.get("isError"), Some(&Value::from(false)));
-    let sc = r.get("structuredContent").expect("structuredContent");
-    assert!(sc.is_object(), "cursor structuredContent must be an object");
-    assert!(
-        sc.get("x").and_then(|v| v.as_i64()).is_some(),
-        "cursor needs x, got: {sc}"
-    );
-    assert!(
-        sc.get("y").and_then(|v| v.as_i64()).is_some(),
-        "cursor needs y, got: {sc}"
-    );
-    assert!(
-        sc.get("screens").and_then(|v| v.as_array()).is_some(),
-        "cursor needs screens, got: {sc}"
-    );
-}
-
-#[test]
 fn screenshot_unknown_window_is_error_without_image() {
     let mut s = Session::spawn();
     let r = s.result(
@@ -237,65 +208,6 @@ fn screenshot_unknown_window_is_error_without_image() {
         text.contains("error:"),
         "error text block unchanged, got: {text}"
     );
-}
-
-#[test]
-fn window_missing_target_is_error() {
-    let mut s = Session::spawn();
-    let r = s.result(
-        5,
-        "window",
-        serde_json::json!({"action": "focus", "title": "NoSuchWindowXYZ12345"}),
-    );
-    assert_eq!(
-        r.get("isError"),
-        Some(&Value::from(true)),
-        "missing-target window call must be isError:true, got: {r}"
-    );
-    let sc = r.get("structuredContent").expect("structuredContent");
-    assert_eq!(
-        sc.get("ok"),
-        Some(&Value::from(false)),
-        "structuredContent carries ok:false, got: {sc}"
-    );
-}
-
-#[test]
-fn window_unknown_action_is_error() {
-    let mut s = Session::spawn();
-    let lw = s.result(6, "list_windows", serde_json::json!({}));
-    let hwnd = lw
-        .get("structuredContent")
-        .and_then(|sc| sc.get("windows"))
-        .and_then(|w| w.as_array())
-        .and_then(|a| a.first())
-        .and_then(|w| w.get("hwnd"))
-        .and_then(|h| h.as_i64());
-    let args = match hwnd {
-        Some(h) => serde_json::json!({"action": "frobnicate", "hwnd": h}),
-        None => serde_json::json!({"action": "frobnicate", "title": "NoSuchWindowXYZ12345"}),
-    };
-    let r = s.result(7, "window", args);
-    assert_eq!(
-        r.get("isError"),
-        Some(&Value::from(true)),
-        "unknown-action window call must be isError:true, got: {r}"
-    );
-    if hwnd.is_some() {
-        let text: String = r
-            .get("content")
-            .and_then(|c| c.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|b| b.get("text").and_then(|t| t.as_str()).map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        assert!(
-            text.contains("unknown action"),
-            "unknown action named in text, got: {text}"
-        );
-    }
 }
 
 #[test]
@@ -330,8 +242,13 @@ fn do_all_failed_actions_is_a_tool_error() {
     assert_eq!(first.get("ok"), Some(&Value::from(false)));
     let err = first.get("error").and_then(|e| e.as_str()).unwrap_or("");
     assert!(
-        err.contains("unknown action type"),
+        err.contains("unsupported_verb"),
         "per-action error typed, got: {err}"
+    );
+    assert_eq!(
+        first.get("code"),
+        Some(&Value::from("unsupported_verb")),
+        "unknown verbs refuse with the typed code, got: {first}"
     );
 }
 
@@ -342,7 +259,7 @@ fn do_partial_failure_stays_a_success_envelope() {
         9,
         "do",
         serde_json::json!({
-            "actions": [{"type": "nope_not_a_type"}, {"type": "wait", "ms": 1}],
+            "actions": [{"type": "nope_not_a_type"}, {"type": "wait_for", "kind": "window_appear", "selector": "title:NoSuchWindowXYZ12345", "timeout_ms": 1}],
             "dry_run": true,
         }),
     );
@@ -537,10 +454,6 @@ fn payload_conforms_to_own_output_schema() {
         id
     };
 
-    let r = s.result(next_id(), "cursor", serde_json::json!({}));
-    assert_eq!(r.get("isError"), Some(&Value::from(false)));
-    assert_conforms(&schemas, &mut coverage, "cursor", &r, "cursor empty args");
-
     let r = s.result(next_id(), "list_windows", serde_json::json!({}));
     assert_eq!(r.get("isError"), Some(&Value::from(false)));
     assert_conforms(
@@ -554,7 +467,7 @@ fn payload_conforms_to_own_output_schema() {
     let r = s.result(
         next_id(),
         "screenshot",
-        serde_json::json!({"display": -1, "region": [0, 0, 64, 64]}),
+        serde_json::json!({"region": [0, 0, 64, 64]}),
     );
     assert_eq!(
         r.get("isError"),
@@ -575,7 +488,7 @@ fn payload_conforms_to_own_output_schema() {
     let r = s.result(
         next_id(),
         "screenshot",
-        serde_json::json!({"display": -1, "region": [0, 0, 64, 64], "out": shot_path}),
+        serde_json::json!({"region": [0, 0, 64, 64], "out": shot_path}),
     );
     assert_eq!(
         r.get("isError"),
@@ -597,7 +510,7 @@ fn payload_conforms_to_own_output_schema() {
     let r = s.result(
         next_id(),
         "do",
-        serde_json::json!({"actions": [{"type": "click", "x": 5, "y": 5}], "dry_run": true, "allow_foreground": true}),
+        serde_json::json!({"actions": [{"type": "click", "x": 5, "y": 5}], "dry_run": true}),
     );
     assert_eq!(
         r.get("isError"),
@@ -612,8 +525,8 @@ fn payload_conforms_to_own_output_schema() {
                 .and_then(|a| a.first())
                 .and_then(|f| f.get("code"))
                 .and_then(|c| c.as_str()),
-            Some("no_foreground_policy"),
-            "refused action must name no_foreground_policy, got: {sc}"
+            Some("no_cursor_policy"),
+            "refused action must name no_cursor_policy, got: {sc}"
         );
         assert_eq!(
             sc.get("events"),
@@ -655,13 +568,13 @@ fn payload_conforms_to_own_output_schema() {
     }
     let r = s.result(
         next_id(),
-        "window",
-        serde_json::json!({"action": "focus", "title": ambig}),
+        "elements",
+        serde_json::json!({"title": ambig}),
     );
     assert_eq!(
         r.get("isError"),
         Some(&Value::from(true)),
-        "ambiguous window call must be isError:true, got: {r}"
+        "ambiguous elements call must be isError:true, got: {r}"
     );
     {
         let sc = r.get("structuredContent").expect("structuredContent");
@@ -673,7 +586,7 @@ fn payload_conforms_to_own_output_schema() {
             "ambiguous target must name both candidates, got: {sc}"
         );
     }
-    assert_conforms(&schemas, &mut coverage, "window", &r, "window ambiguous");
+    assert_conforms(&schemas, &mut coverage, "elements", &r, "elements ambiguous");
     drop(_fx1);
     drop(_fx2);
 
@@ -739,78 +652,15 @@ fn payload_conforms_to_own_output_schema() {
     let r = s.result(
         next_id(),
         "screenshot",
-        serde_json::json!({"display": -1, "region": [0, 0, 64, 64], "out": a_path}),
+        serde_json::json!({"region": [0, 0, 64, 64], "out": a_path}),
     );
     assert_eq!(r.get("isError"), Some(&Value::from(false)));
     let r = s.result(
         next_id(),
         "screenshot",
-        serde_json::json!({"display": -1, "region": [0, 0, 64, 64], "grid": true, "out": b_path}),
+        serde_json::json!({"region": [0, 0, 64, 64], "grid": true, "out": b_path}),
     );
     assert_eq!(r.get("isError"), Some(&Value::from(false)));
-    let pa = |p: &str| serde_json::json!({"path": p});
-    let r = s.result(
-        next_id(),
-        "diff",
-        serde_json::json!({"base": pa(&a_path), "next": pa(&a_path)}),
-    );
-    assert_eq!(
-        r.get("isError"),
-        Some(&Value::from(false)),
-        "identical diff must succeed, got: {r}"
-    );
-    {
-        let sc = r.get("structuredContent").expect("structuredContent");
-        assert_eq!(sc.get("identical"), Some(&Value::from(true)));
-        assert_eq!(sc.get("bbox"), Some(&Value::Null));
-        assert_eq!(
-            sc.get("diff_out"),
-            Some(&Value::Null),
-            "identical diff with no out must carry diff_out:null, got: {sc}"
-        );
-    }
-    assert_conforms(&schemas, &mut coverage, "diff", &r, "diff identical");
-    let r = s.result(
-        next_id(),
-        "diff",
-        serde_json::json!({"base": pa(&a_path), "next": pa(&b_path)}),
-    );
-    assert_eq!(
-        r.get("isError"),
-        Some(&Value::from(false)),
-        "differing diff must succeed, got: {r}"
-    );
-    {
-        let sc = r.get("structuredContent").expect("structuredContent");
-        assert_eq!(sc.get("identical"), Some(&Value::from(false)));
-        let bbox = sc.get("bbox").expect("bbox present");
-        assert!(
-            bbox.is_array() && bbox.as_array().map(|a| a.len()) == Some(4),
-            "differing bbox is [x,y,w,h], got: {bbox}"
-        );
-    }
-    assert_conforms(&schemas, &mut coverage, "diff", &r, "diff differing");
-
-    let r = s.result(
-        next_id(),
-        "diff",
-        serde_json::json!({"base": pa(&a_path), "next": {"display": -1, "region": [0, 0, 32, 33]}}),
-    );
-    assert_eq!(
-        r.get("isError"),
-        Some(&Value::from(true)),
-        "size-mismatched diff must be a tool error, got: {r}"
-    );
-    {
-        let sc = r.get("structuredContent").expect("structuredContent");
-        assert_eq!(
-            sc.get("code").and_then(|c| c.as_str()),
-            Some("size_mismatch"),
-            "mismatch must be typed size_mismatch, got: {sc}"
-        );
-    }
-    assert_conforms(&schemas, &mut coverage, "diff", &r, "diff size-mismatch");
-
     let _ = std::fs::remove_dir_all(&dir);
 
     for name in schemas.keys() {
@@ -839,7 +689,7 @@ fn a_native_region_capture_is_scale_one_and_byte_stable() {
         }
     };
     let args = serde_json::json!({
-        "display": -1, "region": [0, 0, 64, 64], "max_px": null, "fmt": "png",
+        "region": [0, 0, 64, 64], "max_px": null, "fmt": "png",
     });
     let first = s.result(next_id(), "screenshot", args.clone());
     assert_eq!(

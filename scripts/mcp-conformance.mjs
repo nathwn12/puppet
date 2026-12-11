@@ -1,27 +1,11 @@
 #!/usr/bin/env node
-// MCP conformance check for the skills extension + function-calling schemas.
-// Zero dependencies. Speaks newline-delimited JSON-RPC over stdio.
-//
-// Usage:
-//   node mcp-conformance.mjs --node <script.js>
-//   node mcp-conformance.mjs --bin <path.exe>
-//   node mcp-conformance.mjs --cmd-file <file.json>   (JSON array of argv strings)
-//   add --json for machine output, --timeout <ms> per request (default 20000)
-//
-// What it asserts (protocol revision 2026-07-28):
-//  1. tools/list: every tool's inputSchema ROOT is type "object" and carries none of
-//     oneOf/anyOf/allOf/enum/const/not. Property-level combinators are allowed.
-//  2. resources capability advertised => resources/list answers (never -32601).
-//  3. skills extension advertised => skills/list result carries resultType "complete",
-//     ttlMs (number), cacheScope (string), and entries with uri + name.
-//  4. skills/get and resources/read answer for the first advertised skill uri.
-// Exit: 0 conformant, 1 findings, 2 usage/transport failure.
-
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import process from 'node:process';
 
 const FORBIDDEN_ROOT = ['oneOf', 'anyOf', 'allOf', 'enum', 'const', 'not'];
+const MODERN_META = { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } };
+const WANT_TOOLS = ['list_windows', 'elements', 'screenshot', 'do'];
 
 function parseArgs(argv) {
   const opts = { json: false, timeout: 20000 };
@@ -63,6 +47,17 @@ function rpc(child, state, method, params) {
   });
 }
 
+function capsAreToolsOnly(result) {
+  const caps = result.capabilities || {};
+  const keys = Object.keys(caps).sort();
+  return keys.length === 1 && keys[0] === 'tools';
+}
+
+function serverInfoOk(result) {
+  const si = result.serverInfo || {};
+  return si.name === 'puppet' && si.title === 'Puppet Flash' && typeof si.version === 'string' && si.version.length > 0;
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const [cmd, ...args] = opts.argv;
@@ -93,76 +88,95 @@ async function main() {
 
   try {
     const init = await rpc(child, state, 'initialize', {
-      protocolVersion: '2026-07-28',
+      protocolVersion: '2025-11-25',
       capabilities: {},
       clientInfo: { name: 'mcp-conformance', version: '1.0.0' },
     });
     if (init.error) {
       note('initialize-failed', JSON.stringify(init.error));
-      return finish(child, opts, null);
+      return finish(opts, null);
     }
-    const result = init.result || {};
-    const capabilities = result.capabilities || {};
-    const advertised = Object.keys(capabilities);
+    const initResult = init.result || {};
+    if (initResult.protocolVersion !== '2025-11-25') note('legacy-version', 'initialize must echo 2025-11-25, got ' + initResult.protocolVersion);
+    if (!capsAreToolsOnly(initResult)) note('legacy-caps', 'legacy capabilities must be tools only, got ' + JSON.stringify(initResult.capabilities));
+    if (!serverInfoOk(initResult)) note('legacy-serverinfo', 'legacy serverInfo mismatch: ' + JSON.stringify(initResult.serverInfo));
+    if (initResult.resultType !== undefined) note('legacy-resulttype', 'legacy initialize must not carry resultType');
 
     child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
 
-    const tools = await rpc(child, state, 'tools/list', {});
+    const discover = await rpc(child, state, 'server/discover', { ...MODERN_META });
+    if (discover.error) {
+      note('discover-failed', JSON.stringify(discover.error));
+    } else {
+      const r = discover.result || {};
+      const supported = r.supportedVersions || [];
+      if (!supported.includes('2025-11-25') || !supported.includes('2026-07-28')) note('discover-versions', 'supportedVersions must include legacy and modern: ' + JSON.stringify(supported));
+      if (!capsAreToolsOnly(r)) note('discover-caps', 'discover capabilities must be tools only, got ' + JSON.stringify(r.capabilities));
+      if (!serverInfoOk(r)) note('discover-serverinfo', 'discover serverInfo mismatch: ' + JSON.stringify(r.serverInfo));
+      if (r.resultType !== 'complete') note('discover-resulttype', 'discover resultType must be complete');
+      if (typeof r.ttlMs !== 'number') note('discover-ttl', 'discover ttlMs must be a number');
+      if (typeof r.cacheScope !== 'string') note('discover-cache', 'discover cacheScope must be a string');
+    }
+
+    const tools = await rpc(child, state, 'tools/list', { ...MODERN_META });
     const toolList = (tools.result && tools.result.tools) || [];
+    const tr = tools.result || {};
+    if (tr.resultType !== 'complete') note('tools-resulttype', 'modern tools/list resultType must be complete');
+    if (typeof tr.ttlMs !== 'number') note('tools-ttl', 'modern tools/list ttlMs must be a number');
+    if (typeof tr.cacheScope !== 'string') note('tools-cache', 'modern tools/list cacheScope must be a string');
+    const names = toolList.map((t) => t.name).sort();
+    const want = [...WANT_TOOLS].sort();
+    if (JSON.stringify(names) !== JSON.stringify(want)) note('tool-surface', 'tools must be exactly ' + want.join(',') + ', got ' + names.join(','));
     for (const tool of toolList) {
       const schema = tool.inputSchema || {};
-      if (schema.type !== 'object') {
-        note('tool-schema-root', tool.name + ': root type is ' + JSON.stringify(schema.type) + ', expected "object"');
-      }
+      if (schema.type !== 'object') note('tool-schema-root', tool.name + ': root type must be object');
       for (const key of FORBIDDEN_ROOT) {
-        if (Object.prototype.hasOwnProperty.call(schema, key)) {
-          note('tool-schema-combinator', tool.name + ': root carries "' + key + '"');
-        }
+        if (Object.prototype.hasOwnProperty.call(schema, key)) note('tool-schema-combinator', tool.name + ': root carries ' + key);
       }
+      const desc = tool.description || '';
+      if (!desc.endsWith('.') || (desc.match(/\./g) || []).length !== 1) note('tool-description', tool.name + ': description must be one sentence, got ' + JSON.stringify(desc));
     }
 
-    const hasResources = Object.prototype.hasOwnProperty.call(capabilities, 'resources');
-    if (hasResources) {
-      const list = await rpc(child, state, 'resources/list', {});
-      if (list.error) {
-        note('resources-list-missing', 'resources capability advertised but resources/list failed: ' + JSON.stringify(list.error));
-      } else if (!Array.isArray(list.result && list.result.resources)) {
-        note('resources-list-shape', 'resources/list result has no resources array');
-      }
+    const unknownVersion = await rpc(child, state, 'tools/list', { _meta: { 'io.modelcontextprotocol/protocolVersion': '2099-01-01' } });
+    if (!unknownVersion.error || unknownVersion.error.code !== -32022) {
+      note('unknown-version', 'unknown modern version must be -32022, got ' + JSON.stringify(unknownVersion.error || unknownVersion.result));
+    } else {
+      const data = unknownVersion.error.data || {};
+      if (data.requested !== '2099-01-01' || !Array.isArray(data.supported) || data.supported.length === 0) note('unknown-version-data', 'error data must carry supported/requested: ' + JSON.stringify(data));
     }
 
-    const extensions = capabilities.extensions || {};
-    const hasSkills = Object.prototype.hasOwnProperty.call(extensions, 'io.modelcontextprotocol/skills');
-    if (hasSkills) {
-      if (!hasResources) note('skills-without-resources', 'skills extension advertised without the resources capability');
-      const skills = await rpc(child, state, 'skills/list', {});
-      if (skills.error) {
-        note('skills-list-error', JSON.stringify(skills.error));
-      } else {
-        const r = skills.result || {};
-        if (r.resultType !== 'complete') note('skills-resulttype', 'skills/list resultType is ' + JSON.stringify(r.resultType) + ', expected "complete"');
-        if (typeof r.ttlMs !== 'number') note('skills-ttl', 'skills/list ttlMs is missing or not a number');
-        if (typeof r.cacheScope !== 'string') note('skills-cache', 'skills/list cacheScope is missing or not a string');
-        const entries = Array.isArray(r.skills) ? r.skills : null;
-        if (!entries) {
-          note('skills-list-shape', 'skills/list has no skills array');
-        } else {
-          for (const s of entries) {
-            if (!s.uri || !s.name) note('skills-entry-shape', 'skill entry missing uri or name: ' + JSON.stringify(s).slice(0, 120));
-          }
-          const first = entries.find((s) => typeof s.uri === 'string');
-          if (first) {
-            const got = await rpc(child, state, 'skills/get', { uri: first.uri });
-            if (got.error) note('skills-get-error', first.uri + ': ' + JSON.stringify(got.error));
-            else if ((got.result || {}).resultType !== 'complete') note('skills-get-resulttype', first.uri + ': resultType is not "complete"');
-            const read = await rpc(child, state, 'resources/read', { uri: first.uri });
-            if (read.error) note('resources-read-error', first.uri + ': ' + JSON.stringify(read.error));
-          }
-        }
-      }
+    for (const method of ['prompts/list', 'resources/list', 'logging/setLevel', 'sampling/createMessage']) {
+      const resp = await rpc(child, state, method, {});
+      if (!resp.error || resp.error.code !== -32601) note('unknown-method', method + ' must be -32601, got ' + JSON.stringify(resp.error || resp.result));
     }
 
-    return finish(child, opts, { advertised, tools: toolList.length, skills: hasSkills, resources: hasResources, protocolVersion: result.protocolVersion });
+    const modernErr = await rpc(child, state, 'tools/call', { ...MODERN_META, name: 'list_windows', arguments: { unexpected: 1 } });
+    const mr = modernErr.result || {};
+    if (modernErr.error || mr.isError !== true) {
+      note('modern-tool-error', 'modern validation failure must be an isError result: ' + JSON.stringify(modernErr));
+    } else {
+      const sc = mr.structuredContent || {};
+      if (sc.ok !== false || typeof sc.error !== 'string' || !Array.isArray(sc.windows)) note('modern-tool-error-schema', 'modern structuredContent must satisfy list_windows outputSchema: ' + JSON.stringify(sc));
+      const duplicated = (mr.content || []).some((b) => {
+        if (typeof b.text !== 'string') return false;
+        try { const parsed = JSON.parse(b.text); return parsed && typeof parsed === 'object' && 'windows' in parsed; } catch { return false; }
+      });
+      if (duplicated) note('modern-tool-error-duplication', 'modern error must not duplicate the JSON payload as a text block');
+      if (mr.resultType === undefined) note('modern-tool-error-resulttype', 'modern tools/call must carry resultType');
+    }
+
+    const legacyErr = await rpc(child, state, 'tools/call', { name: 'list_windows', arguments: { unexpected: 1 } });
+    const lr = legacyErr.result || {};
+    if (legacyErr.error || lr.isError !== true) {
+      note('legacy-tool-error', 'legacy validation failure must be an isError result: ' + JSON.stringify(legacyErr));
+    } else {
+      const sc = lr.structuredContent || {};
+      if (sc.ok !== false || !Array.isArray(sc.windows)) note('legacy-tool-error-schema', 'legacy structuredContent must satisfy list_windows outputSchema: ' + JSON.stringify(sc));
+      const text = (lr.content || []).find((b) => typeof b.text === 'string');
+      if (!text || text.text !== sc.error) note('legacy-tool-error-text', 'legacy error must keep the text copy matching structuredContent.error');
+    }
+
+    return finish(opts, { tools: toolList.length, protocolVersion: initResult.protocolVersion });
   } finally {
     child.stdin.end();
     const code = await Promise.race([exited, new Promise((r) => setTimeout(() => r('timeout'), 3000))]);
@@ -172,7 +186,7 @@ async function main() {
   }
 }
 
-function finish(child, opts, info) {
+function finish(opts, info) {
   if (opts.json) {
     console.log(JSON.stringify({ ok: findings.length === 0, info, findings }, null, 2));
   } else if (findings.length === 0) {

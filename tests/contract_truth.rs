@@ -222,7 +222,7 @@ fn tool_lines_match_tools_list() {
         claimed, wire,
         "TOOL_LINES must name exactly the tools tools/list serves"
     );
-    assert_eq!(claimed.len(), 7, "seven tools expected");
+    assert_eq!(claimed.len(), 4, "four tools expected");
 }
 
 #[test]
@@ -246,13 +246,10 @@ fn every_error_code_is_a_real_code_and_every_real_code_is_listed() {
         );
     }
 
-    for code in &codes {
-        assert!(
-            instructions.contains(code.as_str()),
-            "the generated instructions must document {code:?}"
-        );
-    }
-
+    assert!(
+        instructions.lines().count() <= 5,
+        "instructions must stay at most 5 lines, got: {instructions:?}"
+    );
     let haystack = src_files_without_claims().join("\n");
     for code in &codes {
         assert!(
@@ -271,6 +268,33 @@ fn every_error_code_is_a_real_code_and_every_real_code_is_listed() {
         assert!(
             codes.contains(code),
             "REFUSALS names {code:?}, which is not in ERROR_CODES"
+        );
+    }
+}
+
+#[test]
+fn every_error_prefixed_code_in_src_is_a_contract_code() {
+    let codes = claims_list("ERROR_CODES");
+    let mut found: BTreeSet<String> = BTreeSet::new();
+    for text in src_files_without_claims() {
+        let mut rest = text.as_str();
+        while let Some(i) = rest.find("error: ") {
+            let tail = &rest[i + "error: ".len()..];
+            let code: String = tail
+                .chars()
+                .take_while(|c| c.is_ascii_lowercase() || *c == '_')
+                .collect();
+            if !code.is_empty() && tail[code.len()..].starts_with(':') {
+                found.insert(code.clone());
+            }
+            rest = &tail[code.len().max(1)..];
+        }
+    }
+    assert!(!found.is_empty(), "no error-prefixed code found in src");
+    for code in found {
+        assert!(
+            codes.contains(&code),
+            "src emits error: {code}: but ERROR_CODES does not list it"
         );
     }
 }
@@ -308,22 +332,10 @@ fn instructions_state_the_coordinate_rule_and_refuse_the_escalation_path() {
             from = at + token.len();
         }
     }
-    for row in claims_rows("INVARIANTS", 2) {
-        assert_eq!(row.len(), 2, "INVARIANTS rows are (id, line): {row:?}");
+    for phrase in ["no focus steal", "no pointer move", "no foreground fallback"] {
         assert!(
-            instructions.contains(row[1].as_str()),
-            "instructions must state invariant {}: {:?}",
-            row[0],
-            row[1]
-        );
-    }
-    for row in claims_rows("LIMITS", 2) {
-        assert_eq!(row.len(), 2, "LIMITS rows are (name, line): {row:?}");
-        assert!(
-            instructions.contains(row[1].as_str()),
-            "instructions must state the limit {}: {:?}",
-            row[0],
-            row[1]
+            instructions.contains(phrase),
+            "instructions must state the no-steal invariant {phrase:?}: {instructions}"
         );
     }
 }
@@ -371,7 +383,7 @@ fn the_contract_says_the_pointer_is_not_in_the_pixels() {
         .find(|r| r[0] == "pointer")
         .unwrap_or_else(|| panic!("LIMITS must carry the pointer claim, got: {instructions}"));
     let text = &claim[1];
-    for phrase in ["never in the pixels", "composites", "position report"] {
+    for phrase in ["never in the pixels"] {
         assert!(
             text.contains(phrase),
             "the pointer claim must state {phrase:?}: {text:?}"

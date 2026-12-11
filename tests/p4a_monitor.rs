@@ -116,45 +116,75 @@ fn named_backend(sc: &Value, what: &str) -> String {
     backend.to_string()
 }
 
-fn check_display(s: &mut Session, id: i64, display: i64) -> Option<Value> {
-    let r = s.result(id, "screenshot", serde_json::json!({"display": display}));
-    if serde_json::to_string(&r)
+fn monitor_rects(sc: &Value) -> Vec<[i64; 4]> {
+    sc.get("monitors")
+        .and_then(|m| m.get("rects"))
+        .and_then(|r| r.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| {
+                    let r = v.as_array()?;
+                    let n = |i: usize| r.get(i).and_then(|x| x.as_i64());
+                    Some([n(0)?, n(1)?, n(2)?, n(3)?])
+                })
+                .collect()
+        })
         .unwrap_or_default()
-        .contains("bad_display")
-    {
-        return None;
-    }
-    let sc = shot_of(&r, "screenshot");
-    assert_ne!(
-        r.get("isError"),
-        Some(&Value::from(true)),
-        "display {display} screenshot must not be isError, got: {r}"
+}
+
+fn probe_monitors(s: &mut Session, id: i64) -> (Value, Vec<[i64; 4]>) {
+    let r = s.result(
+        id,
+        "screenshot",
+        serde_json::json!({"region": [0, 0, 8, 8]}),
     );
-    let _ = named_backend(&sc, &format!("display {display}"));
-    Some(sc)
+    let sc = shot_of(&r, "monitor probe");
+    let rects = monitor_rects(&sc);
+    assert!(
+        !rects.is_empty(),
+        "a live capture must report at least one monitor, got: {sc}"
+    );
+    (sc, rects)
 }
 
 #[test]
-fn monitor_scope_serves_requested_display() {
+fn monitor_scope_reports_every_display_and_serves_a_region() {
     if !live() {
         return;
     }
     let mut s = Session::spawn();
-    let sc0 = check_display(&mut s, 1, 0).expect("display 0 must exist");
-    // The capture contract is a working shot with a named backend, not a
-    // vendor-specific graphics stack a headless CI VM cannot provide.
-    let b0 = named_backend(&sc0, "display 0");
-    match check_display(&mut s, 2, 1) {
-        None => println!("SKIP p4a_monitor: <2 displays (display 0 backend={b0})"),
-        Some(sc1) => {
-            let b1 = sc1
-                .get("capture")
-                .and_then(|c| c.get("backend"))
-                .and_then(|b| b.as_str())
-                .unwrap_or("?");
-            println!("MONITOR_OK display0 backend={b0} display1 backend={b1}");
-        }
-    }
+    let (sc0, rects) = probe_monitors(&mut s, 1);
+    let b0 = named_backend(&sc0, "monitor probe");
+    let r = rects[0];
+    let w = (r[2] - r[0]).min(320);
+    let h = (r[3] - r[1]).min(240);
+    assert!(
+        w > 0 && h > 0,
+        "monitor 0 must have a positive area, got: {r:?}"
+    );
+    let sc = shot_of(
+        &s.result(
+            2,
+            "screenshot",
+            serde_json::json!({"region": [r[0], r[1], r[0] + w, r[1] + h]}),
+        ),
+        "monitor 0 region",
+    );
+    assert_eq!(
+        sc["source"]["w"],
+        serde_json::json!(w),
+        "region width must be served as asked, got: {sc}"
+    );
+    assert_eq!(
+        sc["source"]["h"],
+        serde_json::json!(h),
+        "region height must be served as asked, got: {sc}"
+    );
+    let b1 = named_backend(&sc, "monitor 0 region");
+    println!(
+        "MONITOR_OK displays={} region={w}x{h} backend {b0}->{b1}",
+        rects.len()
+    );
 }
 
 /// Windows-desktop-only case: preferring DXGI on an interactive desktop is a
@@ -170,11 +200,16 @@ fn monitor_scope_prefers_dxgi_on_interactive_desktop() {
         return;
     }
     let mut s = Session::spawn();
-    let sc0 = check_display(&mut s, 1, 0).expect("display 0 must exist");
-    let b0 = named_backend(&sc0, "display 0");
+    let (_probe, rects) = probe_monitors(&mut s, 1);
+    let r = rects[0];
+    let sc = shot_of(
+        &s.result(2, "screenshot", serde_json::json!({"region": r})),
+        "monitor 0",
+    );
+    let b0 = named_backend(&sc, "monitor 0");
     assert_eq!(
         b0, "dxgi",
-        "display 0 must be dxgi on an interactive desktop after the adapter fix, got backend={b0}, shot={sc0}"
+        "monitor 0 must be dxgi on an interactive desktop after the adapter fix, got backend={b0}, shot={sc}"
     );
 }
 

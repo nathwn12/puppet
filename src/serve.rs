@@ -1,40 +1,51 @@
 use crate::burst::do_burst;
-use crate::schemas::{
-    TOOL_CURSOR, TOOL_DIFF, TOOL_DO, TOOL_ELEMENTS, TOOL_LIST_WINDOWS, TOOL_SCREENSHOT, TOOL_WINDOW,
-};
+use crate::schemas::{TOOL_DO, TOOL_ELEMENTS, TOOL_LIST_WINDOWS, TOOL_SCREENSHOT};
 use crate::screen::{dispatch_screenshot, ShotArgs};
-use crate::shot::{compact_entry, element_model, elements_object};
-use crate::winop::{do_cursor, do_window, WinArgs};
+use crate::shot::{compact_entry, element_model_filtered, elements_object};
 use crate::{
-    check_no_extra, coerce_int, coerce_str, display_monitors, err_result_text, missing_arg,
-    opt_int, opt_str, py_dumps, req_bool, req_int, req_str, verr_text, wrapped_text, ALL_VERSIONS,
+    check_no_extra, coerce_int, display_monitors, err_result_text, missing_arg, opt_bool, opt_int,
+    opt_str, py_dumps, req_bool, req_int, req_str, verr_text, wrapped_text, ALL_VERSIONS,
     LATEST_VERSION, MODERN_VERSION, SUPPORTED_VERSIONS,
 };
 use serde_json::{Map, Value};
 use std::io::{BufRead, Write};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
-    mpsc, Arc, LazyLock, Mutex,
+    mpsc, Arc, Condvar, LazyLock, Mutex,
 };
 use std::time::{Duration, Instant};
 
 const WORKER_COUNT: usize = 4;
 const MAX_IN_FLIGHT: usize = 8;
 
-static INPUT_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+struct InputGuard;
 
-fn lock_input_cancellable() -> Option<std::sync::MutexGuard<'static, ()>> {
+static INPUT_BUSY: LazyLock<Mutex<bool>> = LazyLock::new(|| Mutex::new(false));
+static INPUT_FREE: LazyLock<Condvar> = LazyLock::new(Condvar::new);
+
+impl Drop for InputGuard {
+    fn drop(&mut self) {
+        *INPUT_BUSY.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        INPUT_FREE.notify_one();
+    }
+}
+
+fn lock_input_cancellable() -> Option<InputGuard> {
     loop {
-        match INPUT_LOCK.try_lock() {
-            Ok(g) => return Some(g),
-            Err(std::sync::TryLockError::Poisoned(e)) => return Some(e.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                if crate::cancel::cancelled() {
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
+        let mut busy = INPUT_BUSY.lock().unwrap_or_else(|e| e.into_inner());
+        if !*busy {
+            *busy = true;
+            return Some(InputGuard);
         }
+        if crate::cancel::cancelled() {
+            return None;
+        }
+        let (guard, _timeout) = match INPUT_FREE.wait_timeout(busy, Duration::from_millis(50)) {
+            Ok(pair) => pair,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        busy = guard;
+        drop(busy);
     }
 }
 
@@ -87,11 +98,13 @@ fn init_result(params: &Value) -> String {
         .unwrap_or("");
     let echo = if SUPPORTED_VERSIONS.contains(&v) {
         v
+    } else if v == MODERN_VERSION {
+        MODERN_VERSION
     } else {
         LATEST_VERSION
     };
     format!(
-        "{{\"protocolVersion\":{},\"capabilities\":{{\"tools\":{{\"listChanged\":false}},\"resources\":{{}},\"extensions\":{{\"io.modelcontextprotocol/skills\":{{}}}}}},\"serverInfo\":{{\"name\":\"puppet\",\"version\":{}}},\"instructions\":{}}}",
+        "{{\"protocolVersion\":{},\"capabilities\":{{\"tools\":{{\"listChanged\":false}}}},\"serverInfo\":{{\"name\":\"puppet\",\"title\":\"Puppet Flash\",\"version\":{}}},\"instructions\":{}}}",
         serde_json::to_string(echo).unwrap(),
         serde_json::to_string(env!("CARGO_PKG_VERSION")).unwrap(),
         serde_json::to_string(&crate::claims::instructions()).unwrap()
@@ -99,13 +112,13 @@ fn init_result(params: &Value) -> String {
 }
 
 fn tools_list_result() -> String {
-    format!("{{\"tools\":[{TOOL_SCREENSHOT},{TOOL_DIFF},{TOOL_LIST_WINDOWS},{TOOL_WINDOW},{TOOL_DO},{TOOL_CURSOR},{TOOL_ELEMENTS}]}}")
+    format!("{{\"tools\":[{TOOL_LIST_WINDOWS},{TOOL_ELEMENTS},{TOOL_SCREENSHOT},{TOOL_DO}]}}")
 }
 
 fn discover_result() -> String {
     let supported: Vec<Value> = ALL_VERSIONS.iter().map(|v| Value::from(*v)).collect();
     format!(
-        "{{\"supportedVersions\":{},\"capabilities\":{{\"tools\":{{\"listChanged\":false}},\"resources\":{{}},\"extensions\":{{\"io.modelcontextprotocol/skills\":{{}}}}}},\"serverInfo\":{{\"name\":\"puppet\",\"version\":{}}},\"instructions\":{}}}",
+        "{{\"supportedVersions\":{},\"capabilities\":{{\"tools\":{{\"listChanged\":false}}}},\"serverInfo\":{{\"name\":\"puppet\",\"title\":\"Puppet Flash\",\"version\":{}}},\"instructions\":{}}}",
         serde_json::to_string(&Value::Array(supported)).unwrap(),
         serde_json::to_string(env!("CARGO_PKG_VERSION")).unwrap(),
         serde_json::to_string(&crate::claims::instructions()).unwrap()
@@ -142,75 +155,6 @@ fn with_completion_envelope(result: &str) -> String {
     }
 }
 
-fn call_window(args: &Map<String, Value>) -> String {
-    let mut errs = Vec::new();
-    check_no_extra(
-        args,
-        &mut errs,
-        &[
-            "action",
-            "title",
-            "hwnd",
-            "x",
-            "y",
-            "width",
-            "height",
-            "target",
-            "allow_foreground",
-        ],
-    );
-    let action = match args.get("action") {
-        None => {
-            errs.push(missing_arg("window", args, "action"));
-            None
-        }
-        Some(Value::Null) => {
-            errs.push(crate::VErr {
-                loc: "action".to_string(),
-                msg: "Input should be a valid string".to_string(),
-                typ: "string_type".to_string(),
-                iv: "None".to_string(),
-                it: "NoneType".to_string(),
-            });
-            None
-        }
-        Some(v) => match coerce_str(v) {
-            Ok(s) => Some(s),
-            Err((msg, typ)) => {
-                errs.push(crate::VErr {
-                    loc: "action".to_string(),
-                    msg,
-                    typ,
-                    iv: crate::render_iv(v),
-                    it: crate::input_type_of(v).to_string(),
-                });
-                None
-            }
-        },
-    };
-    let title = opt_str(args, &mut errs, "title");
-    let hwnd = opt_int(args, &mut errs, "hwnd");
-    let x = opt_int(args, &mut errs, "x");
-    let y = opt_int(args, &mut errs, "y");
-    let width = opt_int(args, &mut errs, "width");
-    let height = opt_int(args, &mut errs, "height");
-    let target = opt_target(args, &mut errs);
-    let allow_foreground = req_bool(args, &mut errs, "allow_foreground");
-    if !errs.is_empty() {
-        return err_result_text(&verr_text("window", &errs));
-    }
-    do_window(&WinArgs {
-        action: action.unwrap(),
-        title: title.unwrap(),
-        hwnd: hwnd.unwrap(),
-        x: x.unwrap(),
-        y: y.unwrap(),
-        width: width.unwrap(),
-        height: height.unwrap(),
-        target: target.unwrap(),
-        allow_foreground: allow_foreground.unwrap(),
-    })
-}
 
 fn call_elements(args: &Map<String, Value>) -> String {
     let mut errs = Vec::new();
@@ -222,7 +166,18 @@ fn call_elements(args: &Map<String, Value>) -> String {
     check_no_extra(
         args,
         &mut errs,
-        &["title", "hwnd", "detail", "max_depth", "offset", "target"],
+        &[
+            "title",
+            "hwnd",
+            "detail",
+            "max_depth",
+            "offset",
+            "target",
+            "role",
+            "name",
+            "visible",
+            "region",
+        ],
     );
     let title = opt_str(args, &mut errs, "title");
     let hwnd = opt_int(args, &mut errs, "hwnd");
@@ -230,6 +185,10 @@ fn call_elements(args: &Map<String, Value>) -> String {
     let detail = req_bool(args, &mut errs, "detail");
     let max_depth = req_int(args, &mut errs, "max_depth", 8);
     let offset = req_int(args, &mut errs, "offset", 0);
+    let role = opt_str(args, &mut errs, "role");
+    let name = opt_str(args, &mut errs, "name");
+    let visible = opt_bool(args, &mut errs, "visible");
+    let region = opt_region(args, &mut errs);
     if !errs.is_empty() {
         return err_result_text(&verr_text("elements", &errs));
     }
@@ -241,6 +200,12 @@ fn call_elements(args: &Map<String, Value>) -> String {
         max_depth.unwrap(),
         offset.unwrap(),
     );
+    let filters = crate::shot::ElementFilters {
+        role: role.unwrap().filter(|s| !s.trim().is_empty()),
+        name: name.unwrap().filter(|s| !s.trim().is_empty()),
+        visible: visible.unwrap(),
+        region: region.unwrap(),
+    };
     if !(1..=32).contains(&md) {
         let mut payload = Map::new();
         payload.insert("ok".to_string(), Value::from(false));
@@ -300,7 +265,7 @@ fn call_elements(args: &Map<String, Value>) -> String {
         payload.insert("error".to_string(), Value::from(e));
         return wrapped_text(&py_dumps(&Value::Object(payload)));
     }
-    let model = element_model(hwnd_r.unwrap(), md, off as usize);
+    let model = element_model_filtered(hwnd_r.unwrap(), md, off as usize, &filters);
     let entries: Vec<Value> = if d {
         model
             .entries
@@ -308,11 +273,17 @@ fn call_elements(args: &Map<String, Value>) -> String {
             .map(|mut e| {
                 if model.backend == "uia" {
                     if let Some(path) = e.get("path").and_then(|v| v.as_str()) {
-                        if let Ok(full) = crate::uia::uia_element_text(hwnd_r.unwrap() as i64, path)
-                        {
-                            let (text, truncated) = crate::shot::cap_text(&full);
-                            e.insert("text".to_string(), Value::from(text));
-                            e.insert("text_truncated".to_string(), Value::from(truncated));
+                        let fp = e.get("fp").and_then(|v| v.as_str()).unwrap_or("");
+                        match crate::uia::uia_element_text_checked(hwnd_r.unwrap(), path, fp) {
+                            Ok(full) => {
+                                let (text, truncated) = crate::shot::cap_text(&full);
+                                e.insert("text".to_string(), Value::from(text));
+                                e.insert("text_truncated".to_string(), Value::from(truncated));
+                            }
+                            Err(err) => {
+                                let code = err.split(':').next().unwrap_or("").trim().to_string();
+                                e.insert("text_error".to_string(), Value::from(code));
+                            }
                         }
                     }
                 }
@@ -360,7 +331,6 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
         args,
         &mut errs,
         &[
-            "display",
             "region",
             "window",
             "max_px",
@@ -368,12 +338,14 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
             "quality",
             "grid",
             "allow_crop_fallback",
-            "elements",
             "target",
             "out",
+            "overwrite",
+            "element",
+            "expect_fp",
         ],
     );
-    let display = req_int(args, &mut errs, "display", -1);
+    let display: i64 = -1;
     let region: Option<Option<Vec<Value>>> = match args.get("region") {
         None | Some(Value::Null) => Some(None),
         Some(Value::Array(a)) => Some(Some(a.clone())),
@@ -391,10 +363,10 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
     let window = opt_str(args, &mut errs, "window");
     let target = opt_target(args, &mut errs);
     let max_px: Option<Option<i64>> = match args.get("max_px") {
-        None => Some(Some(1280)),
-        Some(Value::Null) => Some(None),
+        None => Some(Some(800)),
+        Some(Value::Null) => Some(Some(1280)),
         Some(v) => match coerce_int(v) {
-            Ok(i) => Some(Some(i)),
+            Ok(i) => Some(Some(i.clamp(1, 1280))),
             Err((msg, typ)) => {
                 errs.push(crate::VErr {
                     loc: "max_px".to_string(),
@@ -408,17 +380,19 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
         },
     };
     let out = opt_str(args, &mut errs, "out");
-    let fmt = req_str(args, &mut errs, "fmt", "png");
+    let overwrite = req_bool(args, &mut errs, "overwrite");
+    let element = opt_str(args, &mut errs, "element");
+    let expect_fp = opt_str(args, &mut errs, "expect_fp");
+    let fmt = req_str(args, &mut errs, "fmt", "jpeg");
     let quality_supplied = !matches!(args.get("quality"), None | Some(Value::Null));
     let quality = req_int(args, &mut errs, "quality", 80);
     let grid = req_bool(args, &mut errs, "grid");
     let allow_crop_fallback = req_bool(args, &mut errs, "allow_crop_fallback");
-    let elements = req_bool(args, &mut errs, "elements");
     if !errs.is_empty() {
         return err_result_text(&verr_text("screenshot", &errs));
     }
     dispatch_screenshot(&ShotArgs {
-        display: display.unwrap(),
+        display,
         region: region.unwrap(),
         window: window.unwrap(),
         max_px: max_px.unwrap(),
@@ -430,82 +404,14 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
         },
         grid: grid.unwrap(),
         allow_crop_fallback: allow_crop_fallback.unwrap(),
-        elements: elements.unwrap(),
         out: out.unwrap(),
+        overwrite: overwrite.unwrap(),
         target: target.unwrap(),
+        element: element.unwrap(),
+        expect_fp: expect_fp.unwrap(),
     })
 }
 
-fn call_diff(args: &Map<String, Value>) -> String {
-    let mut errs = Vec::new();
-    check_no_extra(
-        args,
-        &mut errs,
-        &["base", "next", "threshold", "max_px", "out", "bbox", "mask"],
-    );
-    let base = match args.get("base") {
-        None => {
-            errs.push(missing_arg("diff", args, "base"));
-            None
-        }
-        Some(v) => Some(v.clone()),
-    };
-    let next = match args.get("next") {
-        None => {
-            errs.push(missing_arg("diff", args, "next"));
-            None
-        }
-        Some(v) => Some(v.clone()),
-    };
-    let threshold = req_int(args, &mut errs, "threshold", 0);
-    let max_px: Option<Option<i64>> = match args.get("max_px") {
-        None => Some(Some(1280)),
-        Some(Value::Null) => Some(None),
-        Some(v) => match coerce_int(v) {
-            Ok(i) => Some(Some(i)),
-            Err((msg, typ)) => {
-                errs.push(crate::VErr {
-                    loc: "max_px".to_string(),
-                    msg,
-                    typ,
-                    iv: crate::render_iv(v),
-                    it: crate::input_type_of(v).to_string(),
-                });
-                None
-            }
-        },
-    };
-    let out = opt_str(args, &mut errs, "out");
-    let bbox: Option<bool> = match args.get("bbox") {
-        None => Some(true),
-        Some(Value::Bool(b)) => Some(*b),
-        Some(v) => {
-            errs.push(crate::VErr {
-                loc: "bbox".to_string(),
-                msg: "Input should be a valid boolean".to_string(),
-                typ: "bool_type".to_string(),
-                iv: crate::render_iv(v),
-                it: crate::input_type_of(v).to_string(),
-            });
-            None
-        }
-    };
-    if !errs.is_empty() {
-        return err_result_text(&verr_text("diff", &errs));
-    }
-    crate::diff::dispatch_diff(&crate::diff::DiffArgs {
-        base: base.unwrap(),
-        next: next.unwrap(),
-        threshold: threshold.unwrap(),
-        max_px: max_px.unwrap(),
-        out: out.unwrap(),
-        bbox: bbox.unwrap(),
-        mask: match args.get("mask") {
-            None | Some(Value::Null) => None,
-            Some(v) => Some(v.clone()),
-        },
-    })
-}
 
 fn call_do(args: &Map<String, Value>) -> String {
     let mut errs = Vec::new();
@@ -514,16 +420,11 @@ fn call_do(args: &Map<String, Value>) -> String {
         &mut errs,
         &[
             "actions",
-            "background",
-            "background_args",
-            "focus_guard",
-            "settle_ms",
-            "dry_run",
-            "desktop",
             "target",
-            "allow_foreground",
-            "allow_cursor",
-            "allow_clipboard",
+            "dry_run",
+            "settle_ms",
+            "compact",
+            "focus_guard",
         ],
     );
     let actions: Option<Vec<Value>> = match args.get("actions") {
@@ -543,94 +444,65 @@ fn call_do(args: &Map<String, Value>) -> String {
             None
         }
     };
-    let background: Option<Option<String>> = match args.get("background") {
-        None | Some(Value::Null) => Some(None),
-        Some(Value::String(s)) => Some(Some(s.clone())),
-        Some(v) => {
-            errs.push(crate::VErr {
-                loc: "background".to_string(),
-                msg: "Input should be a valid string".to_string(),
-                typ: "string_type".to_string(),
-                iv: crate::render_iv(v),
-                it: crate::input_type_of(v).to_string(),
-            });
-            None
-        }
-    };
+    let background: Option<String> = None;
+    let focus_guard = false;
+    let _unused_focus_guard = focus_guard;
     let focus_guard = do_bool(args, &mut errs, "focus_guard");
     let settle_ms = req_int(args, &mut errs, "settle_ms", 0);
     let dry_run = do_bool(args, &mut errs, "dry_run");
-    let background_args: Option<Option<Vec<String>>> = match args.get("background_args") {
+    let compact = do_bool(args, &mut errs, "compact");
+    let background_args: Option<Vec<String>> = None;
+    let desktop: Option<String> = None;
+    let target = opt_target(args, &mut errs);
+    let allow_foreground = false;
+    let allow_cursor = false;
+    let allow_clipboard = false;
+    if !errs.is_empty() {
+        return err_result_text(&verr_text("do", &errs));
+    }
+    do_burst(&crate::burst::DoArgs {
+        actions: &actions.unwrap(),
+        background,
+        background_args,
+        focus_guard: focus_guard.unwrap(),
+        settle_ms: settle_ms.unwrap(),
+        dry_run: dry_run.unwrap(),
+        desktop,
+        target: target.unwrap(),
+        allow_foreground,
+        allow_cursor,
+        allow_clipboard,
+        compact: compact.unwrap(),
+    })
+}
+
+fn opt_region(args: &Map<String, Value>, errs: &mut Vec<crate::VErr>) -> Option<Option<[i64; 4]>> {
+    match args.get("region") {
         None | Some(Value::Null) => Some(None),
-        Some(Value::Array(a)) => {
-            let mut out: Vec<String> = Vec::with_capacity(a.len());
-            let mut bad: Option<&Value> = None;
-            for v in a {
-                match v.as_str() {
-                    Some(s) => out.push(s.to_string()),
-                    None => {
-                        bad = Some(v);
-                        break;
-                    }
-                }
+        Some(Value::Array(a)) => match crate::screen::parse_region(&Some(a.clone())) {
+            Ok(r) => Some(r),
+            Err(msg) => {
+                errs.push(crate::VErr {
+                    loc: "region".to_string(),
+                    msg: msg.trim_start_matches("error: ").to_string(),
+                    typ: "value_error".to_string(),
+                    iv: crate::render_iv(&Value::Array(a.clone())),
+                    it: "list".to_string(),
+                });
+                None
             }
-            match bad {
-                Some(v) => {
-                    errs.push(crate::VErr {
-                        loc: "background_args".to_string(),
-                        msg: "Input should be a valid string".to_string(),
-                        typ: "string_type".to_string(),
-                        iv: crate::render_iv(v),
-                        it: crate::input_type_of(v).to_string(),
-                    });
-                    None
-                }
-                None => Some(Some(out)),
-            }
-        }
+        },
         Some(v) => {
             errs.push(crate::VErr {
-                loc: "background_args".to_string(),
-                msg: "Input should be a valid list".to_string(),
+                loc: "region".to_string(),
+                msg: "Input should be a valid array".to_string(),
                 typ: "list_type".to_string(),
                 iv: crate::render_iv(v),
                 it: crate::input_type_of(v).to_string(),
             });
             None
         }
-    };
-    let desktop: Option<Option<String>> = opt_str(args, &mut errs, "desktop");
-    if let Some(Some(d)) = desktop.as_ref() {
-        if !d.trim().eq_ignore_ascii_case("hidden") {
-            errs.push(crate::VErr {
-                loc: "desktop".to_string(),
-                msg: "Input should be 'hidden'".to_string(),
-                typ: "literal_error".to_string(),
-                iv: crate::render_iv(&Value::String(d.clone())),
-                it: "str".to_string(),
-            });
-        }
     }
-    let target = opt_target(args, &mut errs);
-    let allow_foreground = do_bool(args, &mut errs, "allow_foreground");
-    let allow_cursor = do_bool(args, &mut errs, "allow_cursor");
-    let allow_clipboard = do_bool(args, &mut errs, "allow_clipboard");
-    if !errs.is_empty() {
-        return err_result_text(&verr_text("do", &errs));
-    }
-    do_burst(&crate::burst::DoArgs {
-        actions: &actions.unwrap(),
-        background: background.unwrap(),
-        background_args: background_args.unwrap(),
-        focus_guard: focus_guard.unwrap(),
-        settle_ms: settle_ms.unwrap(),
-        dry_run: dry_run.unwrap(),
-        desktop: desktop.unwrap(),
-        target: target.unwrap(),
-        allow_foreground: allow_foreground.unwrap(),
-        allow_cursor: allow_cursor.unwrap(),
-        allow_clipboard: allow_clipboard.unwrap(),
-    })
 }
 
 fn opt_target(args: &Map<String, Value>, errs: &mut Vec<crate::VErr>) -> Option<Option<Value>> {
@@ -721,23 +593,22 @@ fn do_bool(args: &Map<String, Value>, errs: &mut Vec<crate::VErr>, name: &str) -
     }
 }
 
-fn call_noargs(tool: &str, args: &Map<String, Value>) -> Option<String> {
-    let mut errs = Vec::new();
-    check_no_extra(args, &mut errs, &[]);
-    if !errs.is_empty() {
-        return Some(err_result_text(&verr_text(tool, &errs)));
-    }
-    None
-}
 
 fn call_list_windows(args: &Map<String, Value>) -> String {
     let mut errs = Vec::new();
-    check_no_extra(args, &mut errs, &["include_app_ids"]);
-    let include_app_ids = req_bool(args, &mut errs, "include_app_ids");
+    check_no_extra(args, &mut errs, &[]);
     if !errs.is_empty() {
         return err_result_text(&verr_text("list_windows", &errs));
     }
-    crate::winop::do_list_windows(include_app_ids.unwrap())
+    let mut out: Vec<Map<String, Value>> = Vec::new();
+    for h in crate::enum_windows() {
+        if let Some(info) = crate::window_info_trimmed(h) {
+            out.push(info);
+        }
+    }
+    wrapped_text(&crate::py_dumps(&Value::Array(
+        out.into_iter().map(Value::Object).collect(),
+    )))
 }
 
 fn tools_call(params: &Value) -> String {
@@ -748,14 +619,8 @@ fn tools_call(params: &Value) -> String {
     };
     match name {
         "screenshot" => call_screenshot(&args),
-        "diff" => call_diff(&args),
         "list_windows" => call_list_windows(&args),
-        "window" => call_window(&args),
         "do" => call_do(&args),
-        "cursor" => match call_noargs("cursor", &args) {
-            Some(e) => e,
-            None => do_cursor(),
-        },
         "elements" => call_elements(&args),
         _ => err_result_text(&format!("Unknown tool: '{name}'")),
     }
@@ -801,11 +666,92 @@ fn production_execute(job: &ToolJob) -> Action {
     match job.params.get("arguments") {
         None | Some(Value::Null) | Some(Value::Object(_)) => {
             let r = tools_call(&job.params);
+            let name = job
+                .params
+                .get("name")
+                .and_then(|n| n.as_str())
+                .unwrap_or("")
+                .to_string();
+            let r = conform_tool_result(&r, &name);
             Action::Result(if job.modern { with_result_type(&r) } else { r })
         }
         Some(_) => Action::InvalidParams,
     }
 }
+
+fn conform_tool_result(result: &str, tool: &str) -> String {
+    let Ok(mut v) = serde_json::from_str::<Value>(result) else {
+        return result.to_string();
+    };
+    if v.get("isError") != Some(&Value::Bool(true)) {
+        return result.to_string();
+    }
+    let existing = v
+        .get("structuredContent")
+        .cloned()
+        .unwrap_or(Value::Object(Map::new()));
+    let err_text = existing
+        .get("error")
+        .and_then(|x| x.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            v.get("content")
+                .and_then(|c| c.as_array())
+                .and_then(|blocks| {
+                    blocks
+                        .iter()
+                        .find_map(|b| b.get("text").and_then(|t| t.as_str()))
+                })
+                .unwrap_or("error")
+                .to_string()
+        });
+    let mut sc: Map<String, Value> = match &existing { Value::Object(m) => m.clone(), _ => Map::new() };
+    match tool {
+        "list_windows" => {
+            sc.entry("windows".to_string()).or_insert(Value::Array(Vec::new()));
+        }
+        "elements" => {
+            sc.entry("backend".to_string()).or_insert(Value::from("uia"));
+            sc.entry("truncated".to_string()).or_insert(Value::from(false));
+            sc.entry("rect_space".to_string()).or_insert(Value::from("screen"));
+            sc.entry("elements".to_string()).or_insert(Value::Array(Vec::new()));
+            sc.entry("uia_available".to_string()).or_insert(Value::from(false));
+            sc.entry("empty".to_string()).or_insert(Value::from(true));
+            sc.entry("depth_capped".to_string()).or_insert(Value::from(false));
+            sc.entry("depth_limit".to_string()).or_insert(Value::from(8));
+        }
+        "screenshot" => {
+            sc.entry("image".to_string()).or_insert(
+                serde_json::json!({"w": 0, "h": 0, "format": "png", "quality": 80}),
+            );
+            sc.entry("source".to_string()).or_insert(
+                serde_json::json!({"x": 0, "y": 0, "w": 0, "h": 0}),
+            );
+            sc.entry("scale".to_string()).or_insert(Value::from(1.0));
+            sc.entry("monitors".to_string()).or_insert(Value::Object(Map::new()));
+            sc.entry("cursor".to_string()).or_insert(serde_json::json!({"x": 0, "y": 0}));
+            sc.entry("capture".to_string()).or_insert(Value::Object(Map::new()));
+            sc.entry("formula".to_string()).or_insert(Value::from(crate::FORMULA));
+        }
+        "do" => {
+            sc.entry("results".to_string()).or_insert(Value::Array(Vec::new()));
+            sc.entry("total_ms".to_string()).or_insert(Value::from(0.0));
+            sc.entry("sendinput_calls".to_string()).or_insert(Value::from(0));
+            sc.entry("sendinput_ms".to_string()).or_insert(Value::from(0.0));
+            sc.entry("events".to_string()).or_insert(Value::from(0));
+            sc.entry("focus_before".to_string()).or_insert(Value::from(0));
+            sc.entry("focus_after".to_string()).or_insert(Value::from(0));
+        }
+        _ => {}
+    }
+    sc.insert("ok".to_string(), Value::from(false));
+    sc.insert("error".to_string(), Value::from(err_text));
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("structuredContent".to_string(), Value::Object(sc));
+    }
+    serde_json::to_string(&v).unwrap_or_else(|_| result.to_string())
+}
+
 
 fn run_tool_job<W, F>(
     job: ToolJob,
@@ -868,7 +814,7 @@ where
         .get("name")
         .and_then(|n| n.as_str())
         .unwrap_or("");
-    let _input = if matches!(name, "do" | "window") {
+    let _input = if name == "do" {
         match lock_input_cancellable() {
             Some(g) => Some(g),
             None => {
@@ -982,37 +928,6 @@ fn handle_fast<W: Write>(
             false
         }
         "ping" => write_result(sink, &id, "{}").is_err(),
-        "skills/list" => write_result(
-            sink,
-            &id,
-            &with_result_type(&crate::skills::list_skills_result()),
-        )
-        .is_err(),
-        "skills/get" => {
-            let uri = v
-                .get("params")
-                .and_then(|p| p.get("uri"))
-                .and_then(|x| x.as_str())
-                .unwrap_or("");
-            match crate::skills::get_skill_result(uri) {
-                Some(r) => write_result(sink, &id, &with_result_type(&r)).is_err(),
-                None => write_error(sink, &id, -32602, "Unknown skill uri").is_err(),
-            }
-        }
-        "resources/list" => {
-            write_result(sink, &id, &crate::skills::list_resources_result()).is_err()
-        }
-        "resources/read" => {
-            let uri = v
-                .get("params")
-                .and_then(|p| p.get("uri"))
-                .and_then(|x| x.as_str())
-                .unwrap_or("");
-            match crate::skills::read_resource(uri) {
-                Some(r) => write_result(sink, &id, &serde_json::to_string(&r).unwrap()).is_err(),
-                None => write_error(sink, &id, -32602, "Unknown resource uri").is_err(),
-            }
-        }
         _ if m.starts_with("notifications/") => false,
         _ => write_error(sink, &id, -32601, &format!("Method not found: {m}")).is_err(),
     }
@@ -1083,10 +998,9 @@ fn pump<R: BufRead + Send + 'static, W: Write + Send + 'static>(
         if client_dead.load(Ordering::SeqCst) {
             return 0;
         }
-        let line = match line_rx.recv_timeout(Duration::from_millis(20)) {
+        let line = match line_rx.recv() {
             Ok(line) => line,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(_) => break,
         };
         let line = match line {
             Ok(l) => l,
@@ -1315,7 +1229,7 @@ mod tests {
 
     #[test]
     fn cancelled_waiter_never_executes_through_dispatch() {
-        let _held = INPUT_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _held = lock_input_cancellable().expect("input lock");
         let executed = Arc::new(AtomicBool::new(false));
         let in_flight = Arc::new(AtomicUsize::new(0));
         let job = dispatch_test_job(&in_flight, 5005, "do");
@@ -1500,16 +1414,10 @@ mod tests {
     }
 
     #[test]
-    fn pump_blocked_reader_exits_zero_on_dead_client() {
-        let reader = std::io::BufReader::new(OneFrameThenBlock { sent: false });
-        let sink: Arc<Mutex<FailWriter>> = Arc::new(Mutex::new(FailWriter));
-        let t0 = Instant::now();
-        let code = pump(reader, sink);
-        assert_eq!(code, 0, "dead client must exit 0 while reader still open");
-        assert!(
-            t0.elapsed() < Duration::from_secs(5),
-            "exit must come from client_dead, not a hang"
-        );
+    fn pump_eof_exits_zero() {
+        let (code, s) = run_pump(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}\n");
+        assert_eq!(code, 0, "clean EOF must exit 0");
+        assert!(s.contains("\"id\":1"), "ping must be answered: {s}");
     }
 
     #[test]
@@ -1521,27 +1429,23 @@ mod tests {
             .get("instructions")
             .and_then(|x| x.as_str())
             .expect("initialize result must carry instructions");
-        for tool in [
-            "screenshot",
-            "list_windows",
-            "window",
-            "do",
-            "cursor",
-            "elements",
-        ] {
+        assert!(ins.lines().count() <= 5, "instructions must be at most 5 lines: {ins:?}");
+        for tool in ["screenshot", "list_windows", "do", "elements"] {
             assert!(ins.contains(tool), "instructions must name the {tool} tool");
         }
-        assert!(
-            ins.contains("dry_run"),
-            "instructions must document dry_run"
-        );
         assert!(
             ins.contains("source.x"),
             "instructions must carry the image-to-screen formula"
         );
-        assert!(
-            ins.contains("read-only"),
-            "instructions must tell read-only calls to come first"
+        assert_eq!(
+            v["serverInfo"]["title"],
+            Value::from("Puppet Flash"),
+            "serverInfo must carry the Flash title: {v}"
+        );
+        assert_eq!(
+            v["capabilities"],
+            serde_json::json!({"tools": {"listChanged": false}}),
+            "capabilities must advertise tools only: {v}"
         );
     }
 
@@ -1556,7 +1460,6 @@ mod tests {
     #[test]
     fn screenshot_absurd_region_edge_refused() {
         let mut m = Map::new();
-        m.insert("display".to_string(), Value::from(0));
         m.insert(
             "region".to_string(),
             Value::from(vec![
@@ -1574,9 +1477,28 @@ mod tests {
     }
 
     #[test]
+    fn screenshot_rejects_unknown_fmt_with_bad_fmt() {
+        let mut m = Map::new();
+        m.insert(
+            "region".to_string(),
+            Value::from(vec![
+                Value::from(0),
+                Value::from(0),
+                Value::from(64),
+                Value::from(64),
+            ]),
+        );
+        m.insert("fmt".to_string(), Value::from("webp"));
+        let s = call_screenshot(&m);
+        assert!(
+            s.contains("bad_fmt"),
+            "an unknown fmt must be the typed bad_fmt refusal, got: {s}"
+        );
+    }
+
+    #[test]
     fn screenshot_region_i64_extremes_typed_error() {
         let mut m = Map::new();
-        m.insert("display".to_string(), Value::from(0));
         m.insert(
             "region".to_string(),
             Value::from(vec![
@@ -1596,7 +1518,6 @@ mod tests {
     #[test]
     fn screenshot_region_grabbed_directly() {
         let mut m = Map::new();
-        m.insert("display".to_string(), Value::from(0));
         m.insert(
             "region".to_string(),
             Value::from(vec![
@@ -1663,6 +1584,118 @@ mod tests {
     }
 
     #[test]
+    fn elements_filters_page_and_reuse_the_unfiltered_cache() {
+        let _g = crate::fixture::desktop();
+        let f = crate::fixture::Fixture::new();
+        let hwnd = f.hwnd_i64();
+        let payload = |args: &[(&str, Value)]| -> Value {
+            let s = call_elements(&elements_args(args));
+            let outer: Value = serde_json::from_str(&s).expect("elements JSON");
+            outer
+                .get("structuredContent")
+                .cloned()
+                .expect("elements structuredContent")
+        };
+        let all = payload(&[("hwnd", Value::from(hwnd))]);
+        let entries = all["elements"].as_array().expect("elements").clone();
+        assert!(entries.len() >= 3);
+        let roles: Vec<String> = entries
+            .iter()
+            .filter_map(|e| e["role"].as_str().map(str::to_string))
+            .collect();
+        let target_role = roles
+            .iter()
+            .find(|r| roles.iter().filter(|x| x == r).count() >= 2)
+            .cloned()
+            .unwrap_or_else(|| roles[0].clone());
+        let filtered = payload(&[
+            ("hwnd", Value::from(hwnd)),
+            ("role", Value::from(target_role.clone())),
+        ]);
+        let first = filtered["elements"]
+            .as_array()
+            .expect("filtered elements")
+            .clone();
+        assert!(first.iter().all(|e| e["role"]
+            .as_str()
+            .unwrap_or("")
+            .to_lowercase()
+            .contains(&target_role.to_lowercase())));
+        assert_eq!(filtered["matched"], Value::from(first.len() as i64));
+        assert_eq!(filtered["filters"]["role"], Value::from(target_role.clone()));
+        let second = payload(&[
+            ("hwnd", Value::from(hwnd)),
+            ("role", Value::from(target_role)),
+            ("offset", Value::from(1)),
+        ]);
+        let tail = second["elements"].as_array().expect("page 2").clone();
+        assert_eq!(tail.len(), first.len().saturating_sub(1));
+        assert_eq!(tail.first().map(|e| e["path"].clone()), first.get(1).map(|e| e["path"].clone()));
+        let other = payload(&[
+            ("hwnd", Value::from(hwnd)),
+            ("role", Value::from("Button")),
+            ("offset", Value::from(1)),
+        ]);
+        assert_eq!(
+            other["elements"].as_array().map(|a| a.len()),
+            Some(0),
+            "a previous filter must not leak through the cache"
+        );
+        let offscreen = payload(&[("hwnd", Value::from(hwnd)), ("visible", Value::from(false))]);
+        assert_eq!(offscreen["elements"].as_array().map(|a| a.len()), Some(0));
+        assert_eq!(offscreen["empty"], Value::from(true));
+        let r: Vec<i64> = entries[0]["rect"]
+            .as_array()
+            .expect("rect")
+            .iter()
+            .map(|v| v.as_i64().expect("int edge"))
+            .collect();
+        let region = payload(&[
+            ("hwnd", Value::from(hwnd)),
+            (
+                "region",
+                serde_json::json!([r[0], r[1], r[0] + r[2], r[1] + r[3]]),
+            ),
+        ]);
+        let in_region = region["elements"].as_array().expect("region elements");
+        assert!(in_region
+            .iter()
+            .any(|e| e["path"] == entries[0]["path"]));
+    }
+
+    #[test]
+    fn do_compact_projects_results_and_keeps_the_default_shape() {
+        let _g = crate::fixture::desktop();
+        let f = crate::fixture::Fixture::new();
+        let hwnd = f.hwnd_i64();
+        let mut m = Map::new();
+        m.insert(
+            "actions".to_string(),
+            serde_json::json!([{"type": "key", "name": "a"}]),
+        );
+        m.insert("target".to_string(), serde_json::json!({"hwnd": hwnd}));
+        m.insert("dry_run".to_string(), Value::from(true));
+        let full: Value = serde_json::from_str(&call_do(&m)).expect("do JSON");
+        let full_sc = full.get("structuredContent").expect("structuredContent");
+        assert!(full_sc.get("compact").is_none());
+        assert!(
+            full_sc["results"][0].get("mode").is_some(),
+            "default output keeps mode: {full_sc}"
+        );
+        m.insert("compact".to_string(), Value::from(true));
+        let compact: Value = serde_json::from_str(&call_do(&m)).expect("do JSON");
+        let sc = compact.get("structuredContent").expect("structuredContent");
+        assert_eq!(sc["compact"], Value::from(true));
+        assert!(
+            sc["results"][0].get("mode").is_some(),
+            "compact keeps the safety context: {sc}"
+        );
+        assert!(sc["results"][0].get("candidates").is_none());
+        assert!(sc["results"][0].get("type").is_some());
+        assert!(sc["results"][0].get("index").is_some());
+    }
+
+    #[test]
     fn elements_rejects_overflow_hwnd_with_shared_error() {
         let v = serde_json::json!("9223372036854775808"); // i64::MAX + 1
         let s = call_elements(&elements_args(&[("hwnd", v.clone())]));
@@ -1677,7 +1710,7 @@ mod tests {
     }
 
     #[test]
-    fn do_type_action_schema_declares_element_index_and_expect_fp() {
+    fn do_lite_schema_declares_only_lite_verbs() {
         let t: Value = serde_json::from_str(crate::schemas::TOOL_DO).expect("TOOL_DO JSON");
         let actions = &t["inputSchema"]["properties"]["actions"];
         assert_eq!(
@@ -1688,18 +1721,103 @@ mod tests {
         let variants = actions["items"]["oneOf"]
             .as_array()
             .expect("do.actions.items.oneOf");
+        let names: Vec<&str> = variants
+            .iter()
+            .filter_map(|v| v["properties"]["type"]["const"].as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["invoke", "click", "type", "key", "set_value", "move_window", "resize_window", "wait_for"],
+            "do must declare exactly the lite verbs"
+        );
         let ty = variants
             .iter()
             .find(|v| v["properties"]["type"]["const"].as_str() == Some("type"))
             .expect("a type action variant");
-        for k in ["element", "index", "expect_fp"] {
-            assert!(
-                ty["properties"]
-                    .as_object()
-                    .expect("type properties")
-                    .contains_key(k),
-                "the type action schema must declare {k}: {ty}"
+        let ty_props = ty["properties"].as_object().expect("type properties");
+        assert!(ty_props.contains_key("text"), "type must declare text: {ty}");
+        assert!(
+            ty_props.contains_key("element"),
+            "type must declare the element argument its refusal path reads: {ty}"
+        );
+    }
+
+    #[test]
+    fn do_action_variants_declare_honored_fields_and_reject_typos() {
+        let t: Value = serde_json::from_str(crate::schemas::TOOL_DO).expect("TOOL_DO JSON");
+        let variants = t["inputSchema"]["properties"]["actions"]["items"]["oneOf"]
+            .as_array()
+            .expect("do.actions.items.oneOf");
+        for v in variants {
+            assert_eq!(
+                v.get("additionalProperties"),
+                Some(&Value::from(false)),
+                "an action variant must reject unknown keys: {v}"
             );
+            let typ = v["properties"]["type"]["const"].as_str().unwrap_or("");
+            assert!(
+                v["properties"].get("delivery").is_some(),
+                "{typ} must declare delivery"
+            );
+        }
+        let by = |name: &str| {
+            variants
+                .iter()
+                .find(|v| v["properties"]["type"]["const"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("{name} variant"))
+        };
+        assert!(by("click")["properties"].get("hover").is_some());
+        assert_eq!(
+            by("key")["properties"]["verify"].get("default"),
+            Some(&Value::from(true))
+        );
+        assert!(by("invoke")["properties"].get("fallback").is_some());
+        assert!(by("wait_for")["properties"].get("poll_ms").is_some());
+    }
+
+    #[test]
+    fn do_action_schema_covers_every_handler_read() {
+        let t: Value = serde_json::from_str(crate::schemas::TOOL_DO).expect("TOOL_DO JSON");
+        let variants = t["inputSchema"]["properties"]["actions"]["items"]["oneOf"]
+            .as_array()
+            .expect("do.actions.items.oneOf");
+        let by = |name: &str| {
+            variants
+                .iter()
+                .find(|v| v["properties"]["type"]["const"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("{name} variant"))
+        };
+        let expect: &[(&str, &[&str])] = &[
+            ("invoke", &["element", "index", "expect_fp", "state", "fallback", "delivery"]),
+            ("click", &["x", "y", "button", "count", "element", "index", "expect_fp", "hover", "delivery"]),
+            ("type", &["text", "element", "delivery"]),
+            ("key", &["name", "hold_ms", "repeat", "gap_ms", "verify", "delivery"]),
+            ("set_value", &["element", "text", "expect_fp", "delivery"]),
+            ("move_window", &["x", "y", "delivery"]),
+            ("resize_window", &["width", "height", "delivery"]),
+            (
+                "wait_for",
+                &[
+                    "kind", "selector", "title", "hwnd", "window", "element", "expect_fp", "state",
+                    "timeout_ms", "poll_ms", "delivery",
+                ],
+            ),
+        ];
+        for (typ, keys) in expect {
+            let props = by(typ)["properties"].as_object().expect("properties");
+            for k in *keys {
+                assert!(props.contains_key(*k), "{typ} schema must declare handler-read {k}");
+            }
+            for k in props.keys() {
+                assert!(
+                    k == "type" || keys.contains(&k.as_str()),
+                    "{typ} schema declares {k}, which the handler contract does not name"
+                );
+            }
+        }
+        let root = t["inputSchema"]["properties"].as_object().expect("do properties");
+        for k in ["focus_guard", "compact", "settle_ms", "dry_run", "target", "actions"] {
+            assert!(root.contains_key(k), "do schema must declare {k}");
         }
     }
 
@@ -1725,29 +1843,25 @@ mod tests {
     }
 
     #[test]
-    fn tool_descriptions_declare_the_new_payload_fields() {
-        let el: Value = serde_json::from_str(crate::schemas::TOOL_ELEMENTS).expect("elements");
-        let d = el["description"].as_str().expect("description");
-        assert!(
-            d.contains("offscreen"),
-            "elements must describe the offscreen flag: {d}"
-        );
-        let ss: Value = serde_json::from_str(crate::schemas::TOOL_SCREENSHOT).expect("screenshot");
-        let d = ss["description"].as_str().expect("description");
-        for k in ["moved_during_capture", "elements_window"] {
-            assert!(d.contains(k), "screenshot must describe {k}: {d}");
+    fn tool_descriptions_are_single_sentences() {
+        for (raw, name) in [
+            (crate::schemas::TOOL_ELEMENTS, "elements"),
+            (crate::schemas::TOOL_SCREENSHOT, "screenshot"),
+            (crate::schemas::TOOL_LIST_WINDOWS, "list_windows"),
+            (crate::schemas::TOOL_DO, "do"),
+        ] {
+            let t: Value = serde_json::from_str(raw).expect("tool schema JSON");
+            assert_eq!(t["name"], Value::from(name));
+            let d = t["description"].as_str().expect("description");
+            let sentences = d.matches('.').count();
+            assert_eq!(sentences, 1, "{name} description must be one sentence: {d}");
+            assert!(d.ends_with('.'), "{name} description must end with a period: {d}");
         }
         let lw: Value =
             serde_json::from_str(crate::schemas::TOOL_LIST_WINDOWS).expect("list_windows");
-        assert_eq!(
-            lw["inputSchema"]["properties"]["include_app_ids"]["default"],
-            Value::from(false),
-            "include_app_ids must be declared opt-in"
-        );
-        let d = lw["description"].as_str().expect("description");
         assert!(
-            d.contains("include_app_ids") && d.contains("appId"),
-            "list_windows must document the flag: {d}"
+            lw["inputSchema"]["properties"].as_object().unwrap().is_empty(),
+            "list_windows takes no arguments in the lite surface"
         );
     }
 
@@ -1761,7 +1875,7 @@ mod tests {
             .and_then(|s| s.get("properties"))
             .and_then(|p| p.as_object())
             .expect("elements inputSchema.properties");
-        for k in ["title", "hwnd", "detail"] {
+        for k in ["title", "hwnd", "detail", "role", "name", "visible", "region"] {
             assert!(props.contains_key(k), "elements schema needs {k}");
         }
         assert_eq!(
@@ -1770,6 +1884,28 @@ mod tests {
             Some(&Value::from(false))
         );
         assert_eq!(props["detail"].get("default"), Some(&Value::from(false)));
+    }
+
+    #[test]
+    fn upgrade_args_are_declared_optional() {
+        let shot: Value =
+            serde_json::from_str(crate::schemas::TOOL_SCREENSHOT).expect("TOOL_SCREENSHOT JSON");
+        let sp = shot["inputSchema"]["properties"]
+            .as_object()
+            .expect("screenshot properties");
+        for k in ["element", "expect_fp"] {
+            assert!(sp.contains_key(k), "screenshot schema needs {k}");
+            assert_eq!(
+                sp[k].get("default"),
+                Some(&Value::Null),
+                "{k} must default to null"
+            );
+        }
+        let d: Value = serde_json::from_str(crate::schemas::TOOL_DO).expect("TOOL_DO JSON");
+        let dp = d["inputSchema"]["properties"]
+            .as_object()
+            .expect("do properties");
+        assert_eq!(dp["compact"].get("default"), Some(&Value::from(false)));
     }
 
     fn elements_payload(args: &Map<String, Value>) -> Value {

@@ -349,7 +349,6 @@ fn every_com_entry_point_is_bounded() {
         "uia_expand_collapse",
         "uia_expand_state",
         "uia_range_value",
-        "uia_scroll",
         "uia_element_text",
     ] {
         let body = fn_body_slice(&uia, name);
@@ -368,14 +367,9 @@ fn every_com_entry_point_is_bounded() {
         fn_body_slice(&shot, "capture_window").contains("deadline::bound("),
         "shot::capture_window must route through deadline::bound"
     );
-    let hidden = src_text("hidden.rs");
     assert!(
-        hidden.contains("crate::deadline::limit(crate::deadline::Family::Capture)"),
-        "the hidden-desktop capture wait must use the Capture family deadline"
+        !std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/hidden.rs")).exists(),
+        "hidden desktop mode is removed in the lite surface"
     );
-    assert!(
-        hidden.contains("crate::deadline::timeout_text("),
-        "a stalled hidden-desktop capture must return the typed line"
-    );
-    println!("COM_ENTRY_POINTS_BOUNDED_OK uia=9 capture=1 hidden=1");
+    println!("COM_ENTRY_POINTS_BOUNDED_OK uia=8 capture=1 hidden=removed");
 }

@@ -460,9 +460,6 @@ fn gray(r: u8, g: u8, b: u8) -> u8 {
     ((r as u32 * 299 + g as u32 * 587 + b as u32 * 114 + 500) / 1000) as u8
 }
 
-pub(crate) fn gray_of(r: u8, g: u8, b: u8) -> u8 {
-    gray(r, g, b)
-}
 
 pub fn detector_verdict(img: &Img) -> Verdict {
     let w = img.w as usize;
@@ -915,284 +912,22 @@ pub fn encode_jpeg(img: &Img, q: u8) -> Result<Vec<u8>, String> {
 /// Decode PNG bytes to RGB pixels. RGB and RGBA (alpha dropped) plus
 /// 8-bit grayscale decode; anything else is a typed refusal, never a
 /// guess (a palette/misdepth frame must not diff against raw RGB).
-pub fn decode_png(bytes: &[u8]) -> Result<Img, String> {
-    use std::io::Cursor;
-    let dec = png::Decoder::new(Cursor::new(bytes));
-    let mut reader = dec.read_info().map_err(|e| format!("{e}"))?;
-    let buf_len = reader
-        .output_buffer_size()
-        .ok_or_else(|| "error: bad_png: cannot size the decode buffer".to_string())?;
-    let mut buf = vec![0u8; buf_len];
-    let info = reader.next_frame(&mut buf).map_err(|e| format!("{e}"))?;
-    if info.bit_depth != png::BitDepth::Eight {
-        return Err(format!(
-            "error: bad_png: only 8-bit PNGs diff (got {:?})",
-            info.bit_depth
-        ));
-    }
-    let (w, h) = (info.width as i32, info.height as i32);
-    let n = (w as usize) * (h as usize);
-    let px: Vec<u8> = match info.color_type {
-        png::ColorType::Rgb => {
-            if buf.len() < n * 3 {
-                return Err(format!(
-                    "error: bad_png: short RGB frame ({} bytes for a {w}x{h} image)",
-                    buf.len()
-                ));
-            }
-            buf[..n * 3].to_vec()
-        }
-        png::ColorType::Rgba => {
-            if buf.len() < n * 4 {
-                return Err(format!(
-                    "error: bad_png: short RGBA frame ({} bytes for a {w}x{h} image)",
-                    buf.len()
-                ));
-            }
-            let mut px = vec![0u8; n * 3];
-            for i in 0..n {
-                px[3 * i] = buf[4 * i];
-                px[3 * i + 1] = buf[4 * i + 1];
-                px[3 * i + 2] = buf[4 * i + 2];
-            }
-            px
-        }
-        png::ColorType::Grayscale => {
-            if buf.len() < n {
-                return Err(format!(
-                    "error: bad_png: short grayscale frame ({} bytes for a {w}x{h} image)",
-                    buf.len()
-                ));
-            }
-            let mut px = vec![0u8; n * 3];
-            for i in 0..n {
-                px[3 * i] = buf[i];
-                px[3 * i + 1] = buf[i];
-                px[3 * i + 2] = buf[i];
-            }
-            px
-        }
-        png::ColorType::GrayscaleAlpha => {
-            if buf.len() < n * 2 {
-                return Err(format!(
-                    "error: bad_png: short grayscale+alpha frame ({} bytes for a {w}x{h} image)",
-                    buf.len()
-                ));
-            }
-            let mut px = vec![0u8; n * 3];
-            for i in 0..n {
-                px[3 * i] = buf[2 * i];
-                px[3 * i + 1] = buf[2 * i];
-                px[3 * i + 2] = buf[2 * i];
-            }
-            px
-        }
-        t => {
-            return Err(format!(
-                "error: bad_png: unsupported PNG color type ({t:?}); save an RGB/RGBA PNG"
-            ));
-        }
-    };
-    Ok(Img { w, h, px })
-}
-
-/// Pixel-diff outcome over two same-dimension images.
-#[derive(Debug)]
-pub struct PixelDiff {
-    pub changed: i64,
-    pub total: i64,
-    pub ratio: f64,
-    /// Union box of changed pixels as [x,y,w,h], None when identical.
-    pub bbox: Option<[i64; 4]>,
-    pub identical: bool,
-    /// Pixels the mask excluded from every count above.
-    pub masked: i64,
-}
-
-/// A native-pixel exclusion mask for a diff: `[left,top,right,bottom]` rects
-/// in the operand's own pixel grid, half-open like `region`. Overlapping
-/// rects union silently; a rect that leaves the frame or has no area is a
-/// typed `bad_region`, never a silent clamp.
-pub struct Mask {
-    w: i32,
-    bits: Vec<bool>,
-    count: i64,
-}
-
-impl Mask {
-    pub fn new(rects: &[[i64; 4]], w: i32, h: i32) -> Result<Mask, String> {
-        if w <= 0 || h <= 0 {
-            return Err(format!(
-                "error: bad_region: mask needs a {w}x{h} frame to mask"
-            ));
-        }
-        let mut bits = vec![false; (w as usize) * (h as usize)];
-        let mut count = 0i64;
-        for &[l, t, r, b] in rects.iter() {
-            if l < 0 || t < 0 || r > w as i64 || b > h as i64 {
-                return Err(format!(
-                    "error: bad_region: mask rect [{l},{t},{r},{b}] is outside the {w}x{h} frame"
-                ));
-            }
-            if r <= l || b <= t {
-                return Err(format!(
-                    "error: bad_region: mask rect [{l},{t},{r},{b}] is empty (need right>left and bottom>top)"
-                ));
-            }
-            for y in t..b {
-                let row = y as usize * w as usize;
-                for x in l..r {
-                    let i = row + x as usize;
-                    if !bits[i] {
-                        bits[i] = true;
-                        count += 1;
-                    }
-                }
-            }
-        }
-        Ok(Mask { w, bits, count })
-    }
-
-    /// Pixels this mask excludes (the union, not the sum).
-    pub fn count(&self) -> i64 {
-        self.count
-    }
-
-    fn covers(&self, x: i64, y: i64) -> bool {
-        self.bits[y as usize * self.w as usize + x as usize]
-    }
-}
-
-/// Per-pixel compare: a pixel counts when its largest per-channel
-/// absolute delta exceeds `threshold` (0-255, default 0). Dimensions must
-/// already match; a mismatch is a typed refusal that names both sizes —
-/// never a silent scale. Masked pixels are excluded from `changed`, `total`,
-/// `ratio` and `bbox`, and reported in `masked`.
-pub fn pixel_diff(
-    base: &Img,
-    next: &Img,
-    threshold: u8,
-    mask: Option<&Mask>,
-) -> Result<PixelDiff, String> {
-    if base.w != next.w || base.h != next.h {
-        return Err(format!(
-            "error: size_mismatch: base {}x{} vs next {}x{} (same pixel dimensions required; refusing to scale silently)",
-            base.w, base.h, next.w, next.h
-        ));
-    }
-    let n = (base.w as usize) * (base.h as usize);
-    let mut changed: i64 = 0;
-    let (mut x0, mut y0) = (base.w as i64, base.h as i64);
-    let (mut x1, mut y1) = (-1i64, -1i64);
-    let w = base.w as usize;
-    for p in 0..n {
-        let (x, y) = ((p % w) as i64, (p / w) as i64);
-        if mask.is_some_and(|m| m.covers(x, y)) {
-            continue;
-        }
-        let mut d: u8 = 0;
-        for c in 0..3 {
-            let a = base.px[3 * p + c];
-            let b = next.px[3 * p + c];
-            let dd = a.abs_diff(b);
-            if dd > d {
-                d = dd;
-            }
-        }
-        if d > threshold {
-            changed += 1;
-            if x < x0 {
-                x0 = x;
-            }
-            if y < y0 {
-                y0 = y;
-            }
-            if x > x1 {
-                x1 = x;
-            }
-            if y > y1 {
-                y1 = y;
-            }
-        }
-    }
-    let masked = mask.map(Mask::count).unwrap_or(0);
-    let total = n as i64 - masked;
-    let identical = changed == 0;
-    Ok(PixelDiff {
-        changed,
-        total,
-        ratio: if total > 0 {
-            changed as f64 / total as f64
-        } else {
-            0.0
-        },
-        bbox: if identical {
-            None
-        } else {
-            Some([x0, y0, x1 - x0 + 1, y1 - y0 + 1])
-        },
-        identical,
-        masked,
-    })
-}
-
-/// Diff visualization: changed pixels solid red over a dimmed greyscale
-/// copy of `base` (same 299/587/114 weights as `detector_verdict`'s gray,
-/// dimmed 3/5 so red reads against it). Same-dimension input only. A masked
-/// pixel is never painted red: the counts exclude it, so the picture must
-/// too, or the visualization would claim a change the numbers deny.
-pub fn diff_image(
-    base: &Img,
-    next: &Img,
-    threshold: u8,
-    mask: Option<&Mask>,
-) -> Result<Img, String> {
-    if base.w != next.w || base.h != next.h {
-        return Err(format!(
-            "error: size_mismatch: base {}x{} vs next {}x{} (same pixel dimensions required; refusing to scale silently)",
-            base.w, base.h, next.w, next.h
-        ));
-    }
-    let n = (base.w as usize) * (base.h as usize);
-    let w = base.w as usize;
-    let mut px = vec![0u8; n * 3];
-    for p in 0..n {
-        let (r, g, b) = (base.px[3 * p], base.px[3 * p + 1], base.px[3 * p + 2]);
-        let mut d: u8 = 0;
-        if !mask.is_some_and(|m| m.covers((p % w) as i64, (p / w) as i64)) {
-            for c in 0..3 {
-                let dd = base.px[3 * p + c].abs_diff(next.px[3 * p + c]);
-                if dd > d {
-                    d = dd;
-                }
-            }
-        }
-        if d > threshold {
-            px[3 * p] = 255;
-            px[3 * p + 1] = 0;
-            px[3 * p + 2] = 0;
-        } else {
-            let dim = (gray(r, g, b) as u32 * 3 / 5) as u8;
-            px[3 * p] = dim;
-            px[3 * p + 1] = dim;
-            px[3 * p + 2] = dim;
-        }
-    }
-    Ok(Img {
-        w: base.w,
-        h: base.h,
-        px,
-    })
-}
 
 /// Write already-encoded capture bytes to `path` (parent dirs created).
 /// `path` must be absolute; a write failure is a typed refusal, never a
 /// silent drop of the file half of the call.
-pub fn write_bytes_out(path: &str, bytes: &[u8]) -> Result<(), String> {
+pub fn write_bytes_out(path: &str, bytes: &[u8], overwrite: bool) -> Result<(), String> {
+    use std::io::Write as _;
     let p = std::path::Path::new(path);
     if !p.is_absolute() {
         return Err(format!(
             "error: bad_out: out must be an absolute path (got {path})"
+        ));
+    }
+    if p.exists() && !overwrite {
+        return Err(format!(
+            "error: bad_out: out already exists: {} (set overwrite:true to replace it)",
+            p.display()
         ));
     }
     if let Some(parent) = p.parent() {
@@ -1201,7 +936,17 @@ pub fn write_bytes_out(path: &str, bytes: &[u8]) -> Result<(), String> {
                 .map_err(|e| format!("error: bad_out: cannot create {}: {e}", parent.display()))?;
         }
     }
-    std::fs::write(p, bytes)
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true);
+    if overwrite {
+        opts.create(true).truncate(true);
+    } else {
+        opts.create_new(true);
+    }
+    let mut f = opts
+        .open(p)
+        .map_err(|e| format!("error: bad_out: cannot write {}: {e}", p.display()))?;
+    f.write_all(bytes)
         .map_err(|e| format!("error: bad_out: cannot write {}: {e}", p.display()))?;
     Ok(())
 }
@@ -1215,6 +960,15 @@ pub fn out_object(path: &str, bytes_len: usize, fmt: &str) -> Map<String, Value>
     o
 }
 type Finalized = (Vec<u8>, i64, i64, f64, String, i64);
+
+fn nonuniform_scale(sw: i64, sh: i64, iw: i64, ih: i64) -> bool {
+    if sw <= 0 || sh <= 0 {
+        return false;
+    }
+    let dx = iw as f64 / sw as f64;
+    let dy = ih as f64 / sh as f64;
+    (dx - dy).abs() * (sw.min(sh) as f64) > 1.0
+}
 
 /// Shared long-edge clamp + grid + encode. Returns (data, iw, ih, scale, f, q).
 pub fn finalize(
@@ -1230,10 +984,7 @@ pub fn finalize(
             if m <= 0 {
                 return Err("error: bad_region: max_px must be a positive int or null".to_string());
             }
-            if m > 8192 {
-                return Err(format!("error: bad_region: max_px absurd (>8192): {m}"));
-            }
-            Some(m)
+            Some(m.min(1280))
         }
     };
     let mut f = fmt.to_lowercase();
@@ -1264,6 +1015,9 @@ pub fn finalize(
             img = pillow_resample(&img, iw as i32, ih as i32, ResF::Bilinear);
         }
     }
+    if nonuniform_scale(sw as i64, sh as i64, iw, ih) {
+        return Err("error: capture_failed: non-uniform scale after resize".to_string());
+    }
     let scale = iw as f64 / sw as f64;
     if grid {
         draw_grid(&mut img);
@@ -1289,9 +1043,38 @@ mod tests {
     }
 
     #[test]
-    fn finalize_rejects_absurd_max_px() {
-        let r = finalize(tiny(), Some(1_000_000_000_000), "jpeg", Some(80), false);
-        assert!(r.is_err(), "absurd max_px must be rejected, got Ok");
+    fn finalize_clamps_absurd_max_px_to_1280() {
+        let big = Img {
+            w: 2000,
+            h: 10,
+            px: vec![90u8; 2000 * 10 * 3],
+        };
+        let (data, iw, ih, scale, _f, _q) =
+            finalize(big, Some(1_000_000_000_000), "jpeg", Some(80), false).expect("clamped");
+        assert_eq!(iw, 1280, "hard cap is 1280");
+        assert_eq!(ih, 6, "the short edge follows the same uniform factor");
+        assert!((scale - 0.64).abs() < f64::EPSILON);
+        assert!(!data.is_empty());
+    }
+    #[test]
+    fn finalize_applies_one_uniform_scale() {
+        let wide = solid_rgb(2000, 10, 10, 20, 30);
+        let (_, iw, ih, scale, _, _) =
+            finalize(wide, Some(800), "jpeg", Some(80), false).expect("uniform");
+        assert_eq!((iw, ih), (800, 4));
+        assert!((scale - 0.4).abs() < f64::EPSILON);
+        let tall = solid_rgb(10, 2000, 10, 20, 30);
+        let (_, iw, ih, _, _, _) =
+            finalize(tall, Some(800), "jpeg", Some(80), false).expect("uniform");
+        assert_eq!((iw, ih), (4, 800));
+    }
+    #[test]
+    fn nonuniform_scale_tolerates_rounding_and_refuses_distortion() {
+        assert!(!nonuniform_scale(2000, 10, 1280, 6));
+        assert!(!nonuniform_scale(2000, 3, 800, 1));
+        assert!(nonuniform_scale(2000, 1000, 800, 100));
+        assert!(!nonuniform_scale(2000, 1000, 800, 400));
+        assert!(!nonuniform_scale(0, 0, 0, 0));
     }
 
     #[test]
@@ -1318,58 +1101,6 @@ mod tests {
             px[3 * i + 2] = b;
         }
         Img { w, h, px }
-    }
-
-    #[test]
-    fn diff_identical_pngs_are_identical() {
-        let a = solid_rgb(10, 10, 60, 120, 200);
-        let b = solid_rgb(10, 10, 60, 120, 200);
-        let da = decode_png(&encode_png(&a).expect("encode a")).expect("decode a");
-        let db = decode_png(&encode_png(&b).expect("encode b")).expect("decode b");
-        let d = pixel_diff(&da, &db, 0, None).expect("same sizes diff");
-        assert!(d.identical, "identical PNGs must be identical");
-        assert_eq!(d.changed, 0);
-        assert_eq!(d.total, 100);
-        assert!(d.bbox.is_none(), "identical diff has no bbox");
-    }
-
-    #[test]
-    fn diff_three_by_three_block_reports_exact_bbox_and_count() {
-        let base = solid_rgb(10, 10, 60, 120, 200);
-        let mut altered = solid_rgb(10, 10, 60, 120, 200);
-        for y in 2..5 {
-            for x in 4..7 {
-                let p = (y * 10 + x) as usize;
-                altered.px[3 * p] = 255;
-                altered.px[3 * p + 1] = 0;
-                altered.px[3 * p + 2] = 0;
-            }
-        }
-        let db = decode_png(&encode_png(&base).expect("encode base")).expect("decode base");
-        let dn = decode_png(&encode_png(&altered).expect("encode next")).expect("decode next");
-        let d = pixel_diff(&db, &dn, 0, None).expect("same sizes diff");
-        assert!(!d.identical);
-        assert_eq!(d.changed, 9);
-        assert_eq!(d.bbox, Some([4, 2, 3, 3]));
-    }
-
-    #[test]
-    fn diff_size_mismatch_names_both_sizes() {
-        let a = solid_rgb(4, 4, 1, 2, 3);
-        let b = solid_rgb(5, 4, 1, 2, 3);
-        let e = pixel_diff(&a, &b, 0, None).expect_err("different widths must refuse");
-        assert!(
-            e.contains("size_mismatch"),
-            "refusal must be typed size_mismatch, got: {e}"
-        );
-        assert!(
-            e.contains("4x4") && e.contains("5x4"),
-            "refusal must name both sizes, got: {e}"
-        );
-        let c = solid_rgb(4, 6, 1, 2, 3);
-        let e2 = pixel_diff(&a, &c, 0, None).expect_err("different heights must refuse");
-        assert!(e2.contains("size_mismatch"), "got: {e2}");
-        assert!(e2.contains("4x4") && e2.contains("4x6"), "got: {e2}");
     }
 
     #[test]
@@ -1403,5 +1134,30 @@ mod tests {
 
         let e = lock_legacy(None, None).expect_err("no selector is an error");
         assert_eq!(e.code, crate::target::BAD);
+    }
+
+    #[test]
+    fn write_bytes_out_refuses_relative_and_existing_without_overwrite() {
+        let rel = write_bytes_out("relative-shot.bin", b"x", false)
+            .expect_err("a relative out path must refuse");
+        assert!(rel.starts_with("error: bad_out: out must be an absolute path"), "{rel}");
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("puppet-out-test-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("test dir");
+        let path = dir.join("shot.bin");
+        let abs = path.to_str().expect("utf8 temp path");
+        write_bytes_out(abs, b"one", false).expect("first write creates");
+        assert_eq!(std::fs::read(&path).expect("read back"), b"one");
+        let err = write_bytes_out(abs, b"two", false)
+            .expect_err("an existing out file must refuse without overwrite");
+        assert!(err.starts_with("error: bad_out: out already exists"), "{err}");
+        assert!(err.contains("overwrite:true"), "{err}");
+        assert_eq!(std::fs::read(&path).expect("unchanged"), b"one", "refusal must not truncate");
+        write_bytes_out(abs, b"two!", true).expect("explicit overwrite replaces");
+        assert_eq!(std::fs::read(&path).expect("overwritten"), b"two!");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

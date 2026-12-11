@@ -5,13 +5,13 @@
 //!    call sites anywhere — including `src/gate.rs`, which holds no
 //!    injection API at all. A new call site anywhere turns this test red.
 //! 2. WIRE: `tools/list` declares `target` on every acting/capturing tool and
-//!    keeps the (now inert) `allow_foreground`/`allow_cursor`/
-//!    `allow_clipboard` flags so old callers get a typed refusal instead of
-//!    an "unexpected keyword" error.
+//!    does not declare the removed `allow_foreground`/`allow_cursor`/
+//!    `allow_clipboard` flags; a caller that sends them gets a validation
+//!    error.
 //! 3. SERVER: a typed target failure comes back as an MCP tool error with a
 //!    machine-readable `code` (`target_gone` / `bad_target`), never a
 //!    foreground fallback; a gated burst refuses with `no_foreground_policy` /
-//!    `no_cursor_policy` / `no_clipboard_policy` and reports zero
+//!    `no_cursor_policy` / `unsupported_verb` (clipboard verbs) and reports zero
 //!    events and zero `sendinput_calls`.
 //!
 //! The live read-only check (an existing real window captured without
@@ -218,7 +218,7 @@ fn tool<'a>(tools: &'a [Value], name: &str) -> &'a serde_json::Map<String, Value
 fn every_acting_tool_declares_target_and_the_gate_flags() {
     let mut s = Session::spawn();
     let tools = s.list_tools();
-    for name in ["screenshot", "elements", "window", "do"] {
+    for name in ["screenshot", "elements", "do"] {
         let schema = tool(&tools, name)["inputSchema"].clone();
         let props = schema["properties"].as_object().expect("properties");
         assert!(
@@ -227,44 +227,15 @@ fn every_acting_tool_declares_target_and_the_gate_flags() {
             props.keys().collect::<Vec<_>>()
         );
     }
-    for name in ["window", "do"] {
-        let props = tool(&tools, name)["inputSchema"]["properties"]
-            .as_object()
-            .expect("properties");
-        assert!(
-            props.contains_key("allow_foreground"),
-            "{name} must declare allow_foreground"
-        );
-    }
-    let props = tool(&tools, "do")["inputSchema"]["properties"]
+    let do_props = tool(&tools, "do")["inputSchema"]["properties"]
         .as_object()
         .expect("properties");
-    assert!(
-        props.contains_key("allow_cursor"),
-        "do must declare allow_cursor"
-    );
-    assert!(
-        props.contains_key("allow_clipboard"),
-        "do must declare allow_clipboard (clipboard_set is deny-by-default)"
-    );
-    let ab = props.get("allow_clipboard").expect("allow_clipboard");
-    assert_eq!(
-        ab.get("type").and_then(|t| t.as_str()),
-        Some("boolean"),
-        "allow_clipboard must be a boolean, got: {ab}"
-    );
-    assert_eq!(
-        ab.get("default"),
-        Some(&Value::from(false)),
-        "allow_clipboard must default to false, got: {ab}"
-    );
-    assert!(
-        ab.get("description")
-            .and_then(|d| d.as_str())
-            .unwrap_or("")
-            .contains("global clipboard"),
-        "allow_clipboard must state what it permits, got: {ab}"
-    );
+    for flag in ["allow_foreground", "allow_cursor", "allow_clipboard"] {
+        assert!(
+            !do_props.contains_key(flag),
+            "do must not declare the removed {flag} flag"
+        );
+    }
     let lw = tool(&tools, "list_windows")["inputSchema"]["properties"]
         .as_object()
         .expect("properties");
@@ -272,7 +243,7 @@ fn every_acting_tool_declares_target_and_the_gate_flags() {
         !lw.contains_key("target"),
         "list_windows stays argument-free"
     );
-    println!("NO_STEAL_SCHEMA_OK target=4-tools flags=window,do");
+    println!("NO_STEAL_SCHEMA_OK target=3-tools no-flags");
 }
 
 fn error_text(resp: &Value) -> String {
@@ -346,7 +317,7 @@ fn gated_burst_refuses_with_typed_codes_and_zero_events() {
         .collect();
     assert_eq!(
         codes,
-        vec!["no_cursor_policy", "target_required", "target_required"],
+        vec!["no_cursor_policy", "target_required", "unsupported_verb"],
         "gate matrix over the wire, got: {results:?}"
     );
     assert_eq!(sc["events"], Value::from(0), "nothing may be injected");
@@ -363,7 +334,7 @@ fn clipboard_write_is_refused_over_the_wire() {
         serde_json::json!({
             "actions": [
                 {"type": "clipboard_set", "text": "SHOULD-NOT-LAND"},
-                {"type": "wait", "ms": 1}
+                {"type": "wait_for", "kind": "window_appear", "selector": "title:NoSuchWindowXYZ12345", "timeout_ms": 1}
             ]
         }),
     );
@@ -371,15 +342,15 @@ fn clipboard_write_is_refused_over_the_wire() {
     let results = sc["results"].as_array().expect("results");
     assert_eq!(
         results[0]["code"].as_str(),
-        Some("no_clipboard_policy"),
-        "unflagged clipboard_set must be typed, got: {sc}"
+        Some("unsupported_verb"),
+        "clipboard_set is not a lite verb, got: {sc}"
     );
     assert_eq!(results[0]["ok"].as_bool(), Some(false));
     assert!(
         results[0]["error"]
             .as_str()
             .unwrap_or("")
-            .contains("background-only policy"),
+            .contains("not a lite verb"),
         "refusal must name the rule, got: {sc}"
     );
     assert_eq!(
@@ -387,25 +358,26 @@ fn clipboard_write_is_refused_over_the_wire() {
         Some(true),
         "continue-always: the next action must still run, got: {sc}"
     );
-    println!("NO_STEAL_CLIPBOARD_OK code=no_clipboard_policy burst_continued");
+    println!("NO_STEAL_CLIPBOARD_OK code=unsupported_verb burst_continued");
 }
 
+
 #[test]
-fn window_focus_is_the_only_explicit_focus_and_reports_telemetry() {
+fn removed_window_tool_is_unknown_over_the_wire() {
     let mut s = Session::spawn();
     let resp = s.call(
         14,
         "window",
         serde_json::json!({"action": "close", "target": {"hwnd": 1}}),
     );
-    let text = error_text(&resp);
-    assert!(
-        text.contains("target_gone")
-            || resp["result"]["structuredContent"]["ok"].as_bool() == Some(false),
-        "a dead window verb must refuse, got: {resp}"
+    assert_eq!(
+        resp["error"]["code"].as_i64(),
+        Some(-32602),
+        "the removed window tool must be unknown, got: {resp}"
     );
-    println!("NO_STEAL_WINDOW_OK {text}");
+    println!("NO_STEAL_WINDOW_REMOVED_OK");
 }
+
 
 #[test]
 fn focus_is_refused_with_or_without_the_flag() {
@@ -419,31 +391,29 @@ fn focus_is_refused_with_or_without_the_flag() {
     let Some(w) = windows.iter().find(|w| {
         w["pid"].as_u64().map(|p| p as u32) != Some(own_pid)
             && w["title"].as_str().map(|t| !t.trim().is_empty()) == Some(true)
-            && w["minimized"].as_bool() == Some(false)
     }) else {
         println!("SKIP focus-without-flag: no visible window to name");
         return;
     };
     let hwnd = w["hwnd"].as_i64().expect("hwnd");
     let fg_before = foregound_now();
-    for (id, flag) in [(21, false), (22, true)] {
-        let resp = s.call(
-            id,
-            "window",
-            serde_json::json!({"action": "focus", "target": {"hwnd": hwnd}, "allow_foreground": flag}),
-        );
-        let sc = resp["result"]["structuredContent"].clone();
-        assert_eq!(
-            sc["ok"].as_bool(),
-            Some(false),
-            "focus (flag={flag}) must fail: {sc}"
-        );
-        assert_eq!(
-            sc["code"].as_str(),
-            Some("no_foreground_policy"),
-            "focus (flag={flag}) must be typed: {sc}"
-        );
-    }
+    let resp = s.call(
+        21,
+        "do",
+        serde_json::json!({"actions": [{"type": "focus_window"}], "target": {"hwnd": hwnd}}),
+    );
+    let sc = resp["result"]["structuredContent"].clone();
+    let results = sc["results"].as_array().expect("results");
+    assert_eq!(
+        results[0]["ok"].as_bool(),
+        Some(false),
+        "focus_window must fail: {sc}"
+    );
+    assert_eq!(
+        results[0]["code"].as_str(),
+        Some("unsupported_verb"),
+        "focus_window must be typed: {sc}"
+    );
     assert_eq!(
         foregound_now(),
         fg_before,
@@ -451,6 +421,7 @@ fn focus_is_refused_with_or_without_the_flag() {
     );
     println!("NO_STEAL_FOCUS_FLAG_OK hwnd={hwnd} fg={fg_before}");
 }
+
 
 fn live() -> bool {
     if std::env::var("PUPPET_LIVE_DESKTOP").as_deref() == Ok("1") {
@@ -473,17 +444,25 @@ fn live_read_only_target_capture_keeps_foreground() {
         .cloned()
         .unwrap_or_default();
     let own_pid = std::process::id();
+    let fg_now = foregound_now();
     let mut cands: Vec<Value> = sc
         .iter()
         .filter(|w| {
-            w["pid"].as_u64().map(|p| p as u32) != Some(own_pid)
-                && w["title"].as_str().map(|t| !t.trim().is_empty()) == Some(true)
-                && w["minimized"].as_bool() == Some(false)
-                && w["cloaked"].as_i64() == Some(0)
+            let pid_ok = w["pid"].as_u64().map(|p| p as u32) != Some(own_pid);
+            let title_ok = w["title"].as_str().map(|t| !t.trim().is_empty()) == Some(true);
+            let area_ok = w
+                .get("rect")
+                .and_then(|r| r.as_array())
+                .map(|r| {
+                    let n = |i: usize| r.get(i).and_then(|v| v.as_i64()).unwrap_or(0);
+                    n(2) > n(0) && n(3) > n(1)
+                })
+                .unwrap_or(true);
+            pid_ok && title_ok && area_ok
         })
         .cloned()
         .collect();
-    cands.sort_by_key(|w| w["foreground"].as_bool() == Some(true));
+    cands.sort_by_key(|w| w["hwnd"].as_i64() == Some(fg_now));
     cands.truncate(6);
     if cands.is_empty() {
         panic!(

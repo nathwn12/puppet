@@ -1,14 +1,10 @@
-//! P4b additive input: relative mouse, key hold/repeat, UIA Scroll.
+//! P4b input coverage: the key and move_window schema stays declared, the
+//! removed scroll verb refuses with `unsupported_verb`, and the removed
+//! `background` argument is rejected.
 //!
-//! The schema assertions run everywhere (no desktop touch). The live test
-//! is gated by PUPPET_LIVE_DESKTOP=1 and drives only the dedicated fixture
-//! app (`src/bin/puppet_fixture_app` in `p4c` mode): no owner input — the
-//! element scroll acts on the fixture's own multiline edit through UIA.
-//! Wheel fallback, relative moves, and held keys are proven by dry-run
-//! unit tests (no desktop touch by design).
-//!
-//! These tests fail on the pre-P4b tree (no dx/dy, no hold/repeat, scroll
-//! ignores element) and pass after.
+//! The schema assertions run everywhere (no desktop touch). The live tests
+//! are gated by PUPPET_LIVE_DESKTOP=1 and use the dedicated fixture app
+//! (`src/bin/puppet_fixture_app` in `p4c` mode); they never send owner input.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -185,18 +181,17 @@ fn sc_of(r: &Value, what: &str) -> Value {
         .unwrap_or_else(|| panic!("{what} must carry structuredContent, got: {r}"))
 }
 
-fn do_one(s: &mut Session, id: i64, action: Value, bg: &str) -> Value {
-    let r = s.result(
-        id,
-        "do",
-        serde_json::json!({"actions": [action], "background": bg}),
-    );
-    let sc = sc_of(&r, "do");
-    sc.get("results")
-        .and_then(|v| v.as_array())
-        .and_then(|a| a.first())
-        .cloned()
-        .unwrap_or_else(|| panic!("do must return one result, got: {sc}"))
+fn result_text(r: &Value) -> String {
+    r.get("content")
+        .and_then(|c| c.as_array())
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+                .collect::<Vec<_>>()
+                .join(" | ")
+        })
+        .unwrap_or_default()
 }
 
 #[test]
@@ -225,13 +220,13 @@ fn schema_declares_p4b_fields() {
             })
             .unwrap_or_else(|| panic!("{typ} variant present"))
     };
-    let mv = variant("move");
+    let mv = variant("move_window");
     let props = mv
         .get("properties")
         .and_then(|v| v.as_object())
-        .expect("move properties");
-    for k in ["dx", "dy"] {
-        assert!(props.contains_key(k), "move must declare {k}");
+        .expect("move_window properties");
+    for k in ["x", "y"] {
+        assert!(props.contains_key(k), "move_window must declare {k}");
     }
     let key = variant("key");
     let props = key
@@ -241,21 +236,15 @@ fn schema_declares_p4b_fields() {
     for k in ["hold_ms", "repeat", "gap_ms"] {
         assert!(props.contains_key(k), "key must declare {k}");
     }
-    let sc = variant("scroll");
-    let props = sc
-        .get("properties")
-        .and_then(|v| v.as_object())
-        .expect("scroll properties");
-    assert!(props.contains_key("element"), "scroll must declare element");
     assert_eq!(
         variants.len(),
-        16,
-        "do.actions.items.oneOf must still list exactly 16 types"
+        8,
+        "do.actions.items.oneOf must list exactly the 8 lite types"
     );
 }
 
 #[test]
-fn scroll_element_drives_uia_pattern_live() {
+fn scroll_verb_is_refused_live_and_nothing_is_sent() {
     if !live() {
         return;
     }
@@ -264,57 +253,61 @@ fn scroll_element_drives_uia_pattern_live() {
     let title = fx.title.clone();
     std::thread::sleep(Duration::from_millis(500));
     let mut s = Session::spawn();
-    let bg = format!("title:{title}");
-    let first = do_one(
-        &mut s,
+    let target = format!("title:{title}");
+    let r = s.result(
         10,
-        serde_json::json!({"type": "scroll", "element": "auto_id:3002", "axis": "v", "amount": 3}),
-        &bg,
+        "do",
+        serde_json::json!({
+            "actions": [{"type": "scroll", "element": "auto_id:3002", "axis": "v", "amount": 3}],
+            "target": target
+        }),
     );
-    assert_eq!(
-        first.get("ok"),
-        Some(&Value::from(true)),
-        "element scroll must run, got: {first}"
-    );
-    assert_eq!(
-        first.get("via").and_then(|v| v.as_str()),
-        Some("uia-scroll"),
-        "element scroll must use ScrollPattern, got: {first}"
-    );
-    drop(fx);
-    println!("SCROLL_OK element scroll via UIA pattern green");
-}
-
-#[test]
-fn scroll_element_rejects_xy_live() {
-    if !live() {
-        return;
-    }
-    kill_stale_fixtures("p4b-scroll-xy-live");
-    let fx = Fixture::spawn("p4b-scroll-xy-live", "p4c");
-    let title = fx.title.clone();
-    std::thread::sleep(Duration::from_millis(500));
-    let mut s = Session::spawn();
-    let bg = format!("title:{title}");
-    let first = do_one(
-        &mut s,
-        11,
-        serde_json::json!({"type": "scroll", "element": "auto_id:3002", "x": 10, "y": 10}),
-        &bg,
-    );
+    let sc = sc_of(&r, "do");
+    let first = &sc["results"][0];
     assert_eq!(
         first.get("ok"),
         Some(&Value::from(false)),
-        "element scroll with x/y must fail, got: {first}"
+        "the removed scroll verb must refuse, got: {first}"
+    );
+    assert_eq!(
+        first.get("code").and_then(|v| v.as_str()),
+        Some("unsupported_verb"),
+        "the refusal must be typed, got: {first}"
+    );
+    assert_eq!(
+        sc.get("events"),
+        Some(&Value::from(0)),
+        "a refused verb must send nothing, got: {sc}"
+    );
+    assert_eq!(sc.get("foregroundUnchanged"), Some(&Value::from(true)));
+    assert_eq!(sc.get("cursorUnchanged"), Some(&Value::from(true)));
+    drop(fx);
+    println!("SCROLL_REFUSED_OK removed scroll verb is typed and inert");
+}
+
+#[test]
+fn removed_background_arg_is_rejected() {
+    let mut s = Session::spawn();
+    let r = s.result(
+        11,
+        "do",
+        serde_json::json!({
+            "actions": [{"type": "key", "name": "a"}],
+            "background": "title:any"
+        }),
+    );
+    assert_eq!(
+        r.get("isError"),
+        Some(&Value::from(true)),
+        "the removed background arg must be rejected, got: {r}"
+    );
+    let text = result_text(&r);
+    assert!(
+        text.contains("unexpected_keyword_argument"),
+        "the rejection must be the shared extra-key type, got: {text}"
     );
     assert!(
-        first
-            .get("error")
-            .and_then(|e| e.as_str())
-            .unwrap_or("")
-            .contains("never moves the mouse"),
-        "x/y with element must be refused as mouse input, got: {first}"
+        text.contains("background"),
+        "the rejection must name the removed arg, got: {text}"
     );
-    drop(fx);
-    println!("SCROLL_XY_OK element scroll rejects x/y live green");
 }

@@ -29,6 +29,8 @@
 use crate::ELEMENT_CAP;
 use serde_json::{Map, Value};
 use std::ffi::c_void;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use windows_sys::core::{GUID, HRESULT};
 use windows_sys::Win32::Foundation::{SysAllocStringLen, SysFreeString, HWND, RECT};
 use windows_sys::Win32::System::Com::{
@@ -36,7 +38,7 @@ use windows_sys::Win32::System::Com::{
 };
 use windows_sys::Win32::UI::Accessibility::{
     CUIAutomation, UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_RangeValuePatternId,
-    UIA_ScrollPatternId, UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId,
+    UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId,
     UIA_ValuePatternId,
 };
 
@@ -48,7 +50,6 @@ const IID_VALUE_PATTERN: GUID = GUID::from_u128(0xa94cd8b1_0844_4cd6_9d2d_640537
 const IID_EXPANDCOLLAPSE_PATTERN: GUID = GUID::from_u128(0x619be086_1f4e_4ee4_bafa_210128738730);
 const IID_RANGEVALUE_PATTERN: GUID = GUID::from_u128(0x59213f4f_7346_49e5_b120_80555987a148);
 const IID_TEXT_PATTERN: GUID = GUID::from_u128(0x32eba289_3583_42c9_9c59_3b6d9a1e9b6a);
-const IID_SCROLL_PATTERN: GUID = GUID::from_u128(0x88f4d42a_e881_459d_a77c_73bbbb7e02dc);
 
 const IDX_QI: usize = 0;
 const IDX_ADDREF: usize = 1;
@@ -75,10 +76,6 @@ const IDX_RANGE_MAXIMUM: usize = 6;
 const IDX_RANGE_MINIMUM: usize = 7;
 const IDX_TEXT_DOCUMENT_RANGE: usize = 7;
 const IDX_TEXTRANGE_GET_TEXT: usize = 12;
-const IDX_SCROLL_SCROLL: usize = 3;
-const SCROLL_NO_AMOUNT: i32 = 2;
-const SCROLL_SMALL_DECREMENT: i32 = 1;
-const SCROLL_SMALL_INCREMENT: i32 = 4;
 const IDX_CURRENT_IS_ENABLED: usize = 28;
 
 struct Iface(*mut c_void);
@@ -326,29 +323,6 @@ fn expand_state_raw(pat: &Iface) -> Result<i32, HRESULT> {
     }
 }
 
-/// Pure ScrollPattern direction: amount sign selects a small increment or
-/// decrement on the requested axis, NoAmount on the other. Only the sign
-/// matters (a scroll step, not a distance); axis must be v|h.
-pub fn scroll_pattern_args(axis: &str, amt: i64) -> Result<(i32, i32), String> {
-    let step = match amt.cmp(&0) {
-        std::cmp::Ordering::Greater => SCROLL_SMALL_INCREMENT,
-        std::cmp::Ordering::Less => SCROLL_SMALL_DECREMENT,
-        std::cmp::Ordering::Equal => SCROLL_NO_AMOUNT,
-    };
-    match axis {
-        "v" => Ok((SCROLL_NO_AMOUNT, step)),
-        "h" => Ok((step, SCROLL_NO_AMOUNT)),
-        _ => Err(format!("unknown scroll axis \"{axis}\" (want v|h)")),
-    }
-}
-
-fn scroll_fire(pat: &Iface, h: i32, v: i32) -> HRESULT {
-    unsafe {
-        type Fire = unsafe extern "system" fn(*mut c_void, i32, i32) -> HRESULT;
-        let f: Fire = pat.slot(IDX_SCROLL_SCROLL);
-        f(pat.0, h, v)
-    }
-}
 
 /// Human name for an ExpandCollapseState value (windows 0.61 numbering).
 pub fn expand_state_name(state: i32) -> &'static str {
@@ -629,13 +603,6 @@ impl Pager {
         PageAction::Stop
     }
 
-    pub(crate) fn next_offset(&self) -> Option<usize> {
-        if self.finished {
-            Some(self.offset + self.collected)
-        } else {
-            None
-        }
-    }
 }
 
 impl Walk {
@@ -704,7 +671,14 @@ impl Walk {
     }
 }
 
-type UiaPage = (Vec<Map<String, Value>>, bool, bool, Option<usize>);
+pub struct UiaPage {
+    pub entries: Vec<Map<String, Value>>,
+    pub truncated: bool,
+    pub depth_capped: bool,
+    pub next_offset: Option<usize>,
+    pub listed: usize,
+    pub matched: usize,
+}
 
 /// Depth-first UIA walk of hwnd's subtree (puppet.py:1097-1201).
 /// Returns (entries, truncated, depth_capped, next_offset); raises (Err)
@@ -713,16 +687,126 @@ type UiaPage = (Vec<Map<String, Value>>, bool, bool, Option<usize>);
 /// `depth_limit`); `offset` skips that many accepted entries for paging.
 /// `next_offset` is Some(offset + returned) only when more accepted entries
 /// remain past the returned 200-entry page.
-pub fn uia_element_list(hwnd: HWND, max_depth: i64, offset: usize) -> Result<UiaPage, String> {
+struct WalkCache {
+    hwnd: i64,
+    depth: i64,
+    at: Instant,
+    entries: Vec<Map<String, Value>>,
+    depth_capped: bool,
+}
+
+static WALK_CACHE: LazyLock<Mutex<Option<WalkCache>>> = LazyLock::new(|| Mutex::new(None));
+
+fn page_from_walk(
+    all: &[Map<String, Value>],
+    depth_capped: bool,
+    offset: usize,
+    filters: &crate::shot::ElementFilters,
+) -> UiaPage {
+    let (entries, matched, more) = crate::shot::filtered_page(all, filters, offset, ELEMENT_CAP);
+    UiaPage {
+        truncated: more,
+        next_offset: if more {
+            Some(offset + entries.len())
+        } else {
+            None
+        },
+        entries,
+        depth_capped,
+        listed: all.len(),
+        matched,
+    }
+}
+
+pub fn uia_element_list(
+    hwnd: HWND,
+    max_depth: i64,
+    offset: usize,
+    filters: &crate::shot::ElementFilters,
+) -> Result<UiaPage, String> {
     let h = hwnd as i64;
-    crate::deadline::bound(
+    if offset > 0 {
+        let cache = WALK_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = cache.as_ref() {
+            if c.hwnd == h && c.depth == max_depth && c.at.elapsed() <= Duration::from_secs(5) {
+                return Ok(page_from_walk(&c.entries, c.depth_capped, offset, filters));
+            }
+        }
+    }
+    let result = crate::deadline::bound(
         crate::deadline::Family::Uia,
         "uia_element_list",
-        move || uia_element_list_inner(h as HWND, max_depth, offset),
+        move || uia_element_list_inner(h as HWND, max_depth),
+    )?;
+    let (entries, depth_capped) = result?;
+    *WALK_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(WalkCache {
+        hwnd: h,
+        depth: max_depth,
+        at: Instant::now(),
+        entries: entries.clone(),
+        depth_capped,
+    });
+    Ok(page_from_walk(&entries, depth_capped, offset, filters))
+}
+
+pub fn uia_element_spot(
+    hwnd: HWND,
+    path: &str,
+) -> Result<Option<crate::shot::ElementSpot>, String> {
+    let h = hwnd as i64;
+    let p = path.to_string();
+    crate::deadline::bound(
+        crate::deadline::Family::Uia,
+        "uia_element_spot",
+        move || uia_element_spot_inner(h as HWND, &p),
     )?
 }
 
-fn uia_element_list_inner(hwnd: HWND, max_depth: i64, offset: usize) -> Result<UiaPage, String> {
+fn uia_element_spot_inner(
+    hwnd: HWND,
+    path: &str,
+) -> Result<Option<crate::shot::ElementSpot>, String> {
+    let auto = automation()?;
+    let root = element_from_handle(&auto, hwnd)
+        .map_err(|hr| format!("UIA ControlFromHandle failed: {}", crate::hr_text(hr)))?;
+    let walker = raw_view_walker(&auto)
+        .map_err(|hr| format!("UIA RawViewWalker failed: {}", crate::hr_text(hr)))?;
+    let el = match resolve_path_el(&walker, root, path) {
+        Ok(el) => el,
+        Err(e) if e.contains("went stale") => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let fp_before = el_identity_fp(&el);
+    let rect = el_rect(&el);
+    let role = el_role(&el);
+    let name = el_name(&el);
+    let auto_id = el_aid(&el);
+    let invokable = el_invokable(&el);
+    let fp_after = el_identity_fp(&el);
+    if fp_before != fp_after {
+        return Err(crate::shot::stale_ref_race_text(
+            path, &fp_before, &fp_after,
+        ));
+    }
+    let rect_after = el_rect(&el);
+    if rect != rect_after {
+        return Err(crate::shot::stale_ref_moved_text(path, &rect, &rect_after));
+    }
+    Ok(Some(crate::shot::ElementSpot {
+        backend: "uia".to_string(),
+        fp: fp_after,
+        rect,
+        role,
+        name,
+        auto_id,
+        invokable,
+    }))
+}
+
+fn uia_element_list_inner(
+    hwnd: HWND,
+    max_depth: i64,
+) -> Result<(Vec<Map<String, Value>>, bool), String> {
     let auto = automation()?;
     let root = element_from_handle(&auto, hwnd)
         .map_err(|hr| format!("UIA ControlFromHandle failed: {}", crate::hr_text(hr)))?;
@@ -731,19 +815,14 @@ fn uia_element_list_inner(hwnd: HWND, max_depth: i64, offset: usize) -> Result<U
     let win = hwnd as i64;
     let mut w = Walk {
         entries: Vec::new(),
-        pager: Pager::new(offset, ELEMENT_CAP),
+        pager: Pager::new(0, usize::MAX / 2),
         depth_capped: false,
         win,
         walker,
         max_depth,
     };
     w.walk(&root, "", 0);
-    Ok((
-        w.entries,
-        w.pager.truncated,
-        w.depth_capped,
-        w.pager.next_offset(),
-    ))
+    Ok((w.entries, w.depth_capped))
 }
 
 /// UIA CurrentIsEnabled for the control at `path` (slot 28, same vtbl
@@ -779,9 +858,9 @@ fn uia_is_enabled_inner(hwnd: HWND, path: &str) -> Result<bool, String> {
 }
 
 /// The enabled bit AND the identity fingerprint of ONE resolved element, read
-/// in a single resolution. A waiter can then accept the bit only when it still
-/// describes the control its walk matched: re-resolving the path for the read
-/// alone would let a control that replaced the match answer for it.
+/// around one resolution. The fingerprint is read again after the enabled bit,
+/// so a control replaced between the two reads is refused rather than answering
+/// for the match.
 pub fn uia_enabled_identity(hwnd: i64, path: &str) -> Result<(bool, String), String> {
     let p = path.to_string();
     crate::deadline::bound(
@@ -809,7 +888,11 @@ fn uia_enabled_identity_inner(hwnd: i64, path: &str) -> Result<(bool, String), S
         }
         v != 0
     };
-    Ok((enabled, fp))
+    let fp_after = el_identity_fp(&el);
+    if fp != fp_after {
+        return Err(crate::shot::stale_ref_race_text(path, &fp, &fp_after));
+    }
+    Ok((enabled, fp_after))
 }
 
 fn resolve_path_el(walker: &Iface, mut el: Iface, path: &str) -> Result<Iface, String> {
@@ -839,11 +922,21 @@ fn resolve_path_el(walker: &Iface, mut el: Iface, path: &str) -> Result<Iface, S
 ///
 /// `expect_fp` is the fingerprint the caller verified against its snapshot:
 /// the resolved element's own properties are re-read immediately before the
-/// pattern call, and a mismatch refuses with `stale_ref` instead of firing on
-/// whatever a re-render left at that path. The verification and the call
-/// address the SAME resolved element, so there is no check-then-act window.
+/// pattern call and again after the pattern is queried, and a mismatch refuses
+/// with `stale_ref` instead of firing on whatever a re-render left at that
+/// path. This narrows the check-then-act window; it cannot close it, because a
+/// provider may still change the element between the last read and the call.
 /// `unconfirmed: activation needs owner permission` - implemented but never
 /// exercised by the headless parity harness.
+fn pattern_settle() {
+    for _ in 0..5 {
+        if crate::cancel::cancelled() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 pub fn uia_activate(hwnd: i64, path: &str, expect_fp: &str) -> (bool, String, Option<String>) {
     let p = path.to_string();
     let f = expect_fp.to_string();
@@ -897,9 +990,15 @@ fn uia_activate_inner(hwnd: i64, path: &str, expect_fp: &str) -> (bool, String, 
     if let Ok(unk) = el_get_pattern(&el, UIA_InvokePatternId) {
         match unsafe { unk.query(&IID_INVOKE_PATTERN) } {
             Ok(pat) => {
+                if let Err(msg) = verify_identity(&el, expect_fp, path) {
+                    return (false, "uia-invoke".to_string(), Some(msg));
+                }
+                if crate::cancel::cancelled() {
+                    return (false, "uia-invoke".to_string(), Some(crate::deadline::cancelled_text("uia-invoke")));
+                }
                 let hr = fire_pattern(&pat);
                 if hr == 0 {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    pattern_settle();
                     return (true, "uia-invoke".to_string(), None);
                 }
                 return (
@@ -926,9 +1025,15 @@ fn uia_activate_inner(hwnd: i64, path: &str, expect_fp: &str) -> (bool, String, 
     if let Ok(unk) = el_get_pattern(&el, UIA_SelectionItemPatternId) {
         match unsafe { unk.query(&IID_SELECTIONITEM_PATTERN) } {
             Ok(pat) => {
+                if let Err(msg) = verify_identity(&el, expect_fp, path) {
+                    return (false, "uia-select".to_string(), Some(msg));
+                }
+                if crate::cancel::cancelled() {
+                    return (false, "uia-select".to_string(), Some(crate::deadline::cancelled_text("uia-select")));
+                }
                 let hr = fire_pattern(&pat);
                 if hr == 0 {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    pattern_settle();
                     return (true, "uia-select".to_string(), None);
                 }
                 return (
@@ -955,9 +1060,15 @@ fn uia_activate_inner(hwnd: i64, path: &str, expect_fp: &str) -> (bool, String, 
     if let Ok(unk) = el_get_pattern(&el, UIA_TogglePatternId) {
         match unsafe { unk.query(&IID_TOGGLE_PATTERN) } {
             Ok(pat) => {
+                if let Err(msg) = verify_identity(&el, expect_fp, path) {
+                    return (false, "uia-toggle".to_string(), Some(msg));
+                }
+                if crate::cancel::cancelled() {
+                    return (false, "uia-toggle".to_string(), Some(crate::deadline::cancelled_text("uia-toggle")));
+                }
                 let hr = fire_pattern(&pat);
                 if hr == 0 {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    pattern_settle();
                     return (true, "uia-toggle".to_string(), None);
                 }
                 return (
@@ -1089,9 +1200,12 @@ fn uia_expand_collapse_inner(
             )
         }
     };
+    if let Err(msg) = verify_identity(&el, expect_fp, path) {
+        return (false, via.to_string(), Some(msg));
+    }
     let hr = expand_fire(&pat, expand);
     if hr == 0 {
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        pattern_settle();
         (true, via.to_string(), None)
     } else {
         (
@@ -1152,93 +1266,6 @@ fn uia_range_value_inner(hwnd: i64, path: &str) -> Result<f64, String> {
         .map_err(|hr| format!("uia-set-value value read failed: {}", crate::hr_text(hr)))
 }
 
-/// Scroll a UIA element via ScrollPattern.Scroll(horizontal, vertical).
-/// Read-only in the input sense (no mouse, no focus change). `unconfirmed:
-/// activation needs owner permission` — implemented for live use, never
-/// exercised by the headless parity harness.
-pub fn uia_scroll(hwnd: i64, path: &str, h: i32, v: i32) -> (bool, String, Option<String>) {
-    let p = path.to_string();
-    match crate::deadline::bound(crate::deadline::Family::Uia, "uia_scroll", move || {
-        uia_scroll_inner(hwnd, &p, h, v)
-    }) {
-        Ok(r) => r,
-        Err(e) => (false, String::new(), Some(e)),
-    }
-}
-
-fn uia_scroll_inner(hwnd: i64, path: &str, h: i32, v: i32) -> (bool, String, Option<String>) {
-    let auto = match automation() {
-        Ok(a) => a,
-        Err(e) => {
-            return (
-                false,
-                String::new(),
-                Some(format!("UIA resolve failed: {e}")),
-            )
-        }
-    };
-    let el = match element_from_handle(&auto, hwnd as HWND) {
-        Ok(e) => e,
-        Err(hr) => {
-            return (
-                false,
-                String::new(),
-                Some(format!("UIA resolve failed: {}", crate::hr_text(hr))),
-            )
-        }
-    };
-    let walker = match raw_view_walker(&auto) {
-        Ok(w) => w,
-        Err(hr) => {
-            return (
-                false,
-                String::new(),
-                Some(format!("UIA resolve failed: {}", crate::hr_text(hr))),
-            )
-        }
-    };
-    let el = match resolve_path_el(&walker, el, path) {
-        Ok(e) => e,
-        Err(msg) => return (false, String::new(), Some(msg)),
-    };
-    let unk = match el_get_pattern(&el, UIA_ScrollPatternId) {
-        Ok(u) => u,
-        Err(_) => {
-            return (
-                false,
-                "uia-scroll".to_string(),
-                Some("element has no ScrollPattern (control is not scrollable)".to_string()),
-            )
-        }
-    };
-    let pat = match unsafe { unk.query(&IID_SCROLL_PATTERN) } {
-        Ok(p) => p,
-        Err(hr) => {
-            return (
-                false,
-                "uia-scroll".to_string(),
-                Some(format!(
-                    "uia-scroll pattern call failed: {}",
-                    crate::hr_text(hr)
-                )),
-            )
-        }
-    };
-    let hr = scroll_fire(&pat, h, v);
-    if hr == 0 {
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        (true, "uia-scroll".to_string(), None)
-    } else {
-        (
-            false,
-            "uia-scroll".to_string(),
-            Some(format!(
-                "uia-scroll pattern call failed: {}",
-                crate::hr_text(hr)
-            )),
-        )
-    }
-}
 
 /// Read the full TextPattern document text for the UIA element at `path`.
 /// Read-only (no focus/input); Err when the pattern is missing or the
@@ -1268,6 +1295,41 @@ fn uia_element_text_inner(hwnd: i64, path: &str) -> Result<String, String> {
     text_range_get_text(&range)
         .map_err(|hr| format!("uia text read failed: {}", crate::hr_text(hr)))
 }
+pub fn uia_element_text_checked(hwnd: HWND, path: &str, expect_fp: &str) -> Result<String, String> {
+    let h = hwnd as i64;
+    let p = path.to_string();
+    let f = expect_fp.to_string();
+    crate::deadline::bound(
+        crate::deadline::Family::Uia,
+        "uia_element_text_checked",
+        move || uia_element_text_checked_inner(h, &p, &f),
+    )?
+}
+
+fn uia_element_text_checked_inner(
+    hwnd: i64,
+    path: &str,
+    expect_fp: &str,
+) -> Result<String, String> {
+    let auto = automation().map_err(|e| format!("UIA resolve failed: {e}"))?;
+    let el = element_from_handle(&auto, hwnd as HWND)
+        .map_err(|hr| format!("UIA resolve failed: {}", crate::hr_text(hr)))?;
+    let walker = raw_view_walker(&auto)
+        .map_err(|hr| format!("UIA resolve failed: {}", crate::hr_text(hr)))?;
+    let el = resolve_path_el(&walker, el, path)?;
+    verify_identity(&el, expect_fp, path)?;
+    let unk = el_get_pattern(&el, UIA_TextPatternId)
+        .map_err(|_| "element has no TextPattern (control exposes no readable text)".to_string())?;
+    let pat = unsafe { unk.query(&IID_TEXT_PATTERN) }
+        .map_err(|hr| format!("uia text read failed: {}", crate::hr_text(hr)))?;
+    let range = text_document_range(&pat)
+        .map_err(|hr| format!("uia text read failed: {}", crate::hr_text(hr)))?;
+    let text = text_range_get_text(&range)
+        .map_err(|hr| format!("uia text read failed: {}", crate::hr_text(hr)))?;
+    verify_identity(&el, expect_fp, path)?;
+    Ok(text)
+}
+
 fn uia_set_value_range(el: &Iface, text: &str) -> (bool, String, Option<String>) {
     let via = "uia-set-value".to_string();
     let unk = match el_get_pattern(el, UIA_RangeValuePatternId) {
@@ -1442,20 +1504,17 @@ mod tests {
             p.truncated,
             "a full page sets truncated (legacy cap semantics)"
         );
-        assert_eq!(p.next_offset(), None, "exactly-full page has no next");
         assert!(!p.finished);
     }
 
     #[test]
-    fn pager_201st_accepted_stops_with_next_offset() {
+    fn pager_201st_accepted_stops() {
         let mut p = Pager::new(0, 200);
         run(&mut p, &[true; 200]);
         assert_eq!(p.observe(true), PageAction::Stop);
         assert!(p.truncated);
         assert!(p.finished);
-        assert_eq!(p.next_offset(), Some(200));
         assert_eq!(p.observe(true), PageAction::Skip);
-        assert_eq!(p.next_offset(), Some(200));
     }
 
     #[test]
@@ -1465,17 +1524,15 @@ mod tests {
         assert_eq!(&acts[..5], &[PageAction::Skip; 5]);
         assert_eq!(&acts[5..], &[PageAction::Collect; 5]);
         assert!(!p.truncated);
-        assert_eq!(p.next_offset(), None);
         assert_eq!(p.seen, 10);
         assert_eq!(p.collected, 5);
     }
 
     #[test]
-    fn pager_offset_page_reports_next_when_more_remain() {
+    fn pager_offset_page_stops_when_more_remain() {
         let mut p = Pager::new(5, 200);
         run(&mut p, &[true; 205]);
         assert_eq!(p.observe(true), PageAction::Stop);
-        assert_eq!(p.next_offset(), Some(205));
     }
 
     #[test]
@@ -1484,7 +1541,6 @@ mod tests {
         let acts = run(&mut p, &[true; 3]);
         assert!(acts.iter().all(|a| *a == PageAction::Skip));
         assert!(!p.truncated);
-        assert_eq!(p.next_offset(), None);
     }
 
     #[test]
@@ -1506,24 +1562,18 @@ mod tests {
     }
 
     #[test]
-    fn pager_offset_page_exactly_full_has_no_next() {
+    fn pager_offset_page_exactly_full() {
         let mut p = Pager::new(5, 200);
         let acts = run(&mut p, &[true; 205]);
         assert_eq!(&acts[..5], &[PageAction::Skip; 5]);
         assert_eq!(&acts[5..], &[PageAction::Collect; 200]);
         assert!(p.truncated);
         assert!(!p.finished);
-        assert_eq!(
-            p.next_offset(),
-            None,
-            "exactly-full offset page has no next"
-        );
     }
 
     #[test]
     fn pager_empty_stream_stays_clean() {
         let p = Pager::new(0, 200);
-        assert_eq!(p.next_offset(), None);
         assert!(!p.truncated);
         assert!(!p.finished);
     }
@@ -1559,6 +1609,28 @@ mod tests {
     }
 
     #[test]
+    fn checked_text_refuses_a_wrong_fingerprint() {
+        let _g = crate::fixture::desktop();
+        let f = crate::fixture::Fixture::new();
+        let model = crate::shot::element_model(f.hwnd(), crate::UIA_DEPTH_LIMIT, 0);
+        if model.backend != "uia" {
+            println!("SKIP checked_text_refuses_a_wrong_fingerprint: UIA unavailable");
+            return;
+        }
+        let e = model.entries.first().expect("fixture entry");
+        let path = e.get("path").and_then(|v| v.as_str()).expect("path");
+        let fp = e.get("fp").and_then(|v| v.as_str()).expect("fp");
+        let wrong = if fp == "0".repeat(16) {
+            "1".repeat(16)
+        } else {
+            "0".repeat(16)
+        };
+        let err =
+            uia_element_text_checked(f.hwnd(), path, &wrong).expect_err("wrong fp must refuse");
+        assert!(err.starts_with(crate::shot::STALE_REF), "{err}");
+    }
+
+    #[test]
     fn expand_state_names_match_windows_numbering() {
         assert_eq!(expand_state_name(0), "Collapsed");
         assert_eq!(expand_state_name(1), "Expanded");
@@ -1567,13 +1639,4 @@ mod tests {
         assert_eq!(expand_state_name(99), "Unknown");
     }
 
-    #[test]
-    fn scroll_pattern_args_map_sign_to_small_step() {
-        assert_eq!(scroll_pattern_args("v", 1), Ok((2, 4)));
-        assert_eq!(scroll_pattern_args("v", -3), Ok((2, 1)));
-        assert_eq!(scroll_pattern_args("h", 2), Ok((4, 2)));
-        assert_eq!(scroll_pattern_args("h", -1), Ok((1, 2)));
-        assert_eq!(scroll_pattern_args("v", 0), Ok((2, 2)));
-        assert!(scroll_pattern_args("x", 1).is_err());
-    }
 }

@@ -1,130 +1,18 @@
 {
-  "cursor": {
-    "additionalProperties": true,
-    "properties": {
-      "screens": {
-        "type": "array"
-      },
-      "x": {
-        "type": "integer"
-      },
-      "y": {
-        "type": "integer"
-      }
-    },
-    "required": [
-      "x",
-      "y",
-      "screens"
-    ],
-    "type": "object"
-  },
-  "diff": {
+  "do": {
     "type": "object",
     "properties": {
       "ok": {
         "type": "boolean"
       },
-      "changed": {
-        "type": "integer"
-      },
-      "total": {
-        "type": "integer"
-      },
-      "ratio": {
-        "type": "number"
-      },
-      "bbox": {
-        "anyOf": [
-          {
-            "type": "array"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "identical": {
-        "type": "boolean"
-      },
-      "base": {
-        "type": "object"
-      },
-      "next": {
-        "type": "object"
-      },
-      "threshold": {
-        "type": "integer"
-      },
-      "diff_out": {
-        "anyOf": [
-          {
-            "type": "object"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "bbox_space": {
-        "type": "string"
-      },
-      "image": {
-        "type": "object"
-      },
-      "scale": {
-        "type": "number"
-      },
-      "base_source": {
-        "type": [
-          "object",
-          "null"
-        ]
-      },
-      "next_source": {
-        "type": [
-          "object",
-          "null"
-        ]
-      },
-      "warnings": {
-        "type": "array"
-      },
-      "masked_px": {
-        "type": "integer"
-      }
-    },
-    "required": [
-      "ok",
-      "changed",
-      "total",
-      "ratio",
-      "identical",
-      "base",
-      "next"
-    ],
-    "additionalProperties": true
-  },
-  "do": {
-    "additionalProperties": true,
-    "properties": {
       "failed": {
-        "type": "integer"
-      },
-      "ok": {
-        "type": "boolean"
-      },
-      "events": {
-        "type": "integer"
-      },
-      "focus_after": {
-        "type": "integer"
-      },
-      "focus_before": {
         "type": "integer"
       },
       "results": {
         "type": "array"
+      },
+      "total_ms": {
+        "type": "number"
       },
       "sendinput_calls": {
         "type": "integer"
@@ -132,8 +20,14 @@
       "sendinput_ms": {
         "type": "number"
       },
-      "total_ms": {
-        "type": "number"
+      "events": {
+        "type": "integer"
+      },
+      "focus_before": {
+        "type": "integer"
+      },
+      "focus_after": {
+        "type": "integer"
       },
       "foregroundUnchanged": {
         "type": "boolean"
@@ -149,6 +43,9 @@
       },
       "target_exe": {
         "type": "string"
+      },
+      "compact": {
+        "type": "boolean"
       }
     },
     "required": [
@@ -160,12 +57,32 @@
       "focus_before",
       "focus_after"
     ],
-    "type": "object"
+    "additionalProperties": true
   },
   "elements": {
-    "additionalProperties": true,
+    "type": "object",
     "properties": {
       "backend": {
+        "type": "string"
+      },
+      "truncated": {
+        "type": "boolean"
+      },
+      "rect_space": {
+        "type": "string"
+      },
+      "elements": {
+        "type": "array"
+      },
+      "uia_available": {
+        "type": "boolean"
+      },
+      "uia_error": {},
+      "fallback": {},
+      "empty": {
+        "type": "boolean"
+      },
+      "empty_reason": {
         "type": "string"
       },
       "depth_capped": {
@@ -174,26 +91,12 @@
       "depth_limit": {
         "type": "integer"
       },
-      "elements": {
-        "type": "array"
+      "filters": {
+        "type": "object"
       },
-      "empty": {
-        "type": "boolean"
+      "matched": {
+        "type": "integer"
       },
-      "empty_reason": {
-        "type": "string"
-      },
-      "fallback": {},
-      "rect_space": {
-        "type": "string"
-      },
-      "truncated": {
-        "type": "boolean"
-      },
-      "uia_available": {
-        "type": "boolean"
-      },
-      "uia_error": {},
       "foregroundUnchanged": {
         "type": "boolean"
       },
@@ -211,22 +114,22 @@
       "depth_capped",
       "depth_limit"
     ],
-    "type": "object"
+    "additionalProperties": true
   },
   "list_windows": {
-    "additionalProperties": true,
+    "type": "object",
     "properties": {
       "windows": {
+        "type": "array",
         "items": {
           "type": "object"
-        },
-        "type": "array"
+        }
       }
     },
     "required": [
       "windows"
     ],
-    "type": "object"
+    "additionalProperties": true
   },
   "screenshot": {
     "type": "object",
@@ -252,6 +155,9 @@
       "capture": {
         "type": "object"
       },
+      "element": {
+        "type": "object"
+      },
       "formula": {
         "type": "string"
       },
@@ -275,53 +181,5 @@
       "formula"
     ],
     "additionalProperties": true
-  },
-  "window": {
-    "additionalProperties": true,
-    "properties": {
-      "action": {
-        "type": "string"
-      },
-      "candidates": {
-        "type": "array"
-      },
-      "error": {
-        "type": "string"
-      },
-      "height": {
-        "type": "integer"
-      },
-      "hwnd": {
-        "type": "integer"
-      },
-      "ok": {
-        "type": "boolean"
-      },
-      "width": {
-        "type": "integer"
-      },
-      "x": {
-        "type": "integer"
-      },
-      "y": {
-        "type": "integer"
-      },
-      "code": {
-        "type": "string"
-      },
-      "foregroundUnchanged": {
-        "type": "boolean"
-      },
-      "cursorUnchanged": {
-        "type": "boolean"
-      },
-      "target_locked": {
-        "type": "integer"
-      }
-    },
-    "required": [
-      "ok"
-    ],
-    "type": "object"
   }
 }

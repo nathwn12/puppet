@@ -19,13 +19,9 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::Security::{
     GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
 };
-use windows_sys::Win32::System::StationsAndDesktops::{
-    GetThreadDesktop, GetUserObjectInformationW, UOI_NAME,
-};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, OpenThread,
+    GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
     QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    THREAD_QUERY_INFORMATION,
 };
 use windows_sys::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwareness, SetProcessDpiAwarenessContext,
@@ -417,6 +413,25 @@ fn opt_str(args: &Map<String, Value>, errs: &mut Vec<VErr>, name: &str) -> Optio
     }
 }
 
+fn opt_bool(args: &Map<String, Value>, errs: &mut Vec<VErr>, name: &str) -> Option<Option<bool>> {
+    match args.get(name) {
+        None | Some(Value::Null) => Some(None),
+        Some(v) => match coerce_bool(v) {
+            Ok(b) => Some(Some(b)),
+            Err((msg, typ)) => {
+                errs.push(VErr {
+                    loc: name.to_string(),
+                    msg,
+                    typ,
+                    iv: render_iv(v),
+                    it: input_type_of(v).to_string(),
+                });
+                None
+            }
+        },
+    }
+}
+
 fn req_int(args: &Map<String, Value>, errs: &mut Vec<VErr>, name: &str, dflt: i64) -> Option<i64> {
     match args.get(name) {
         None => Some(dflt),
@@ -719,21 +734,6 @@ fn err_result_text(s: &str) -> String {
     )
 }
 
-pub(crate) fn wrapped_text_with_image(s: &str, png_b64: &str, mime: &str) -> String {
-    let Some(sc) = structured_of_text(s) else {
-        return tool_err_blocks(&[text_block(
-            "error: internal: tool payload is not a JSON object or array",
-        )]);
-    };
-    let is_err = payload_is_err(&sc);
-    format!(
-        "{{\"content\":[{},{}],\"isError\":{},\"structuredContent\":{}}}",
-        text_block(s),
-        image_block(png_b64, mime),
-        if is_err { "true" } else { "false" },
-        serde_json::to_string(&sc).unwrap()
-    )
-}
 
 /// P2a screenshot success: text/image blocks byte-identical, plus the
 /// coordinate-map object as `structuredContent` (no base64 duplication;
@@ -952,40 +952,6 @@ pub(crate) fn process_created(pid: u32) -> Option<u64> {
     }
 }
 
-pub(crate) fn window_desktop_name(hwnd: HWND) -> Option<String> {
-    if hwnd.is_null() {
-        return None;
-    }
-    unsafe {
-        let tid = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
-        if tid == 0 {
-            return None;
-        }
-        let ht = OpenThread(THREAD_QUERY_INFORMATION, 0, tid);
-        if ht.is_null() {
-            return None;
-        }
-        let hdesk = GetThreadDesktop(tid);
-        CloseHandle(ht);
-        if hdesk.is_null() {
-            return None;
-        }
-        let mut buf = vec![0u16; 256];
-        let mut needed: u32 = 0;
-        let ok = GetUserObjectInformationW(
-            hdesk as *mut _,
-            UOI_NAME,
-            buf.as_mut_ptr() as *mut _,
-            (buf.len() * 2) as u32,
-            &mut needed,
-        );
-        if ok == 0 {
-            return None;
-        }
-        let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
-        Some(String::from_utf16_lossy(&buf[..n]))
-    }
-}
 
 pub(crate) fn pid_of(hwnd: HWND) -> u32 {
     unsafe {
@@ -1119,64 +1085,30 @@ fn client_rect_screen(hwnd: HWND) -> Vec<i32> {
     }
 }
 
-fn is_maximized(hwnd: HWND) -> bool {
-    unsafe {
-        let mut wp = WINDOWPLACEMENT {
-            length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
-            ..Default::default()
-        };
-        if GetWindowPlacement(hwnd, &mut wp) != 0 {
-            wp.showCmd == SW_SHOWMAXIMIZED as u32
-        } else {
-            false
-        }
-    }
-}
 
-fn window_info(hwnd: HWND, include_app_ids: bool) -> Option<Map<String, Value>> {
+pub(crate) fn window_info_trimmed(hwnd: HWND) -> Option<Map<String, Value>> {
     unsafe {
         if IsWindowVisible(hwnd) == 0 {
             return None;
         }
-        let title = win_text(hwnd);
-        let class = win_class(hwnd);
         let mut rc = RECT::default();
         if GetWindowRect(hwnd, &mut rc) == 0 {
             return None;
         }
         let pid = pid_of(hwnd);
-        let (dwm, dwm_fb) = dwm_rect(hwnd);
+        let (dwm, _fb) = dwm_rect(hwnd);
         let mut m = Map::new();
         m.insert("hwnd".to_string(), Value::from(hwnd as i64));
         m.insert("pid".to_string(), Value::from(pid as i64));
         m.insert("exe".to_string(), Value::from(exe_of_pid(pid)));
-        if include_app_ids {
-            m.insert(
-                "appId".to_string(),
-                match crate::target::app_id_of(hwnd as i64) {
-                    Some(a) => Value::from(a),
-                    None => Value::Null,
-                },
-            );
-        }
-        m.insert("title".to_string(), Value::from(title));
-        m.insert("class".to_string(), Value::from(class));
+        m.insert("title".to_string(), Value::from(win_text(hwnd)));
         m.insert(
             "rect".to_string(),
-            Value::from(vec![
-                rc.left as i64,
-                rc.top as i64,
-                rc.right as i64,
-                rc.bottom as i64,
-            ]),
+            Value::from(vec![rc.left as i64, rc.top as i64, rc.right as i64, rc.bottom as i64]),
         );
         m.insert(
             "dwm_rect".to_string(),
-            Value::from(
-                dwm.iter()
-                    .map(|v| Value::from(*v as i64))
-                    .collect::<Vec<_>>(),
-            ),
+            Value::from(dwm.iter().map(|v| Value::from(*v as i64)).collect::<Vec<_>>()),
         );
         m.insert(
             "client_rect".to_string(),
@@ -1187,25 +1119,7 @@ fn window_info(hwnd: HWND, include_app_ids: bool) -> Option<Map<String, Value>> 
                     .collect::<Vec<_>>(),
             ),
         );
-        m.insert("minimized".to_string(), Value::from(IsIconic(hwnd) != 0));
-        m.insert("maximized".to_string(), Value::from(is_maximized(hwnd)));
-        m.insert(
-            "foreground".to_string(),
-            Value::from(GetForegroundWindow() == hwnd),
-        );
-        m.insert("cloaked".to_string(), Value::from(cloaked(hwnd)));
-        m.insert("visible".to_string(), Value::from(true));
         m.insert("dpi".to_string(), Value::from(win_dpi(hwnd)));
-        m.insert(
-            "elevated".to_string(),
-            match window_elevated(hwnd) {
-                Some(b) => Value::from(b),
-                None => Value::Null,
-            },
-        );
-        if dwm_fb {
-            m.insert("dwm_fallback".to_string(), Value::from(true));
-        }
         Some(m)
     }
 }
@@ -1333,19 +1247,15 @@ pub mod cancel;
 pub mod cap;
 pub mod claims;
 pub mod deadline;
-pub mod diff;
 pub mod dxgi;
 #[cfg(test)]
 pub mod fixture;
 pub mod gate;
-pub mod hidden;
 pub mod screen;
 pub mod serve;
 pub mod shot;
-pub mod skills;
 pub mod target;
 pub mod uia;
-pub mod winop;
 
 const GIT_SHA: &str = env!("PUPPET_GIT_SHA");
 const GIT_DIRTY: &str = env!("PUPPET_GIT_DIRTY");

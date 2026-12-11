@@ -4,7 +4,7 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/puppet-mcp"><img src="https://img.shields.io/npm/v/puppet-mcp" alt="npm version" /></a>
   <img src="https://img.shields.io/badge/platform-windows%20x64-blue" alt="Windows x64" />
-  <img src="https://img.shields.io/badge/tools-7-brightgreen" alt="7 tools" />
+  <img src="https://img.shields.io/badge/tools-4-brightgreen" alt="4 tools" />
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT licence" />
 </p>
 
@@ -50,7 +50,7 @@ This package is a dependency-free Node launcher plus a pinned server manifest an
 
 ## Tools
 
-Seven tools over one stdio connection: `screenshot`, `diff`, `list_windows`, `window`, `do`, `cursor`, `elements`. The count is the seven `TOOL_*` schemas registered by `src/serve.rs`.
+Four tools over one stdio connection: `list_windows`, `elements`, `screenshot`, `do`. The count is the four `TOOL_*` schemas registered by `src/serve.rs`.
 
 ## Requirements
 

@@ -6,10 +6,8 @@
 // tests/envelope_truth.rs (required keys on success; per-key JSON types
 // always; integer satisfies number; unlisted keys pass only because every
 // schema sets additionalProperties: true; props declaring no type pass
-// unconstrained). The diff row uses two identical PNGs (one screenshot
-// written with out, diffed against itself), so the bbox:null /
-// diff_out:null shape that once shipped in violation of the schema is
-// proven on the release binary before publish can run.
+// unconstrained). Every listed tool has a passing row on the release
+// binary before publish can run.
 //
 // Usage: node scripts/conformance-check.mjs --exe <path-to-puppet.exe>
 // Windows-only; Node stdlib only. Prints a CHECK/RESULT table, exits 1 on
@@ -166,20 +164,15 @@ async function main() {
       }
     };
 
-    await row("cursor", {}, "cursor empty args");
     const lw = await s.call("list_windows", {});
     await row("list_windows", {}, "list_windows empty args");
     const wins = lw?.result?.structuredContent?.windows ?? [];
 
-    await row("screenshot", { display: -1, region: [0, 0, 64, 64], out: png }, "screenshot out set");
+    await row("screenshot", { region: [0, 0, 64, 64], out: png }, "screenshot out set");
     if (!existsSync(png)) fail("screenshot", `out file missing: ${png}`);
 
-    await row("diff", { base: { path: png }, next: { path: png } }, "diff identical PNGs");
-
-    await row("window", { action: "focus", title: "NoSuchWindowXYZ12345" }, "window unknown target", true);
-
     await row("do",
-      { actions: [{ type: "click", x: 5, y: 5 }], dry_run: true, allow_foreground: true },
+      { actions: [{ type: "click", x: 5, y: 5 }], dry_run: true },
       "do posted-key refusal", true);
 
     if (wins.length > 0 && Number.isInteger(wins[0]?.hwnd)) {
