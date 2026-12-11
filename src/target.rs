@@ -1,4 +1,6 @@
 use serde_json::{Map, Value};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
@@ -303,7 +305,18 @@ fn row_of(hwnd: i64) -> Option<Row> {
 /// Visible top-level windows, z-order. Hidden/tool windows are excluded so
 /// `exe:`/`pid:` never picks a window the caller cannot see; an explicit
 /// `hwnd` bypasses enumeration (fixtures, message-only windows).
+static ROW_CACHE: LazyLock<Mutex<Option<(Instant, Vec<Row>)>>> =
+    LazyLock::new(|| Mutex::new(None));
+
 pub fn rows() -> Vec<Row> {
+    {
+        let cache = ROW_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, cached)) = cache.as_ref() {
+            if at.elapsed() <= Duration::from_millis(250) {
+                return cached.clone();
+            }
+        }
+    }
     let mut out = Vec::new();
     for h in crate::enum_windows() {
         if unsafe { IsWindowVisible(h) } == 0 {
@@ -313,6 +326,7 @@ pub fn rows() -> Vec<Row> {
             out.push(r);
         }
     }
+    *ROW_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), out.clone()));
     out
 }
 
@@ -741,6 +755,25 @@ mod tests {
         spec.title_contains = Some("b".to_string());
         let one = resolve_from(&spec, rows).expect("case-insensitive single hit");
         assert_eq!(one.hwnd, 3);
+    }
+
+    #[test]
+    fn rows_cache_is_transparent_inside_its_window() {
+        let cold0 = Instant::now();
+        let a = rows();
+        let cold = cold0.elapsed();
+        let warm0 = Instant::now();
+        let b = rows();
+        let warm = warm0.elapsed();
+        assert_eq!(a.len(), b.len());
+        assert_eq!(
+            a.iter().map(|r| r.hwnd).collect::<Vec<_>>(),
+            b.iter().map(|r| r.hwnd).collect::<Vec<_>>()
+        );
+        println!(
+            "rows(): cold {cold:?} warm {warm:?} over {} visible windows",
+            a.len()
+        );
     }
 
     #[test]

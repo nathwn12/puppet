@@ -4,12 +4,13 @@ use crate::cap::{
 };
 use crate::{
     cloaked, dwm_rect, enum_child_windows, exe_of_pid, pid_of, win_class, win_text, ELEMENT_CAP,
-    MODE_B_NOTE, STALE, UIA_DEPTH_LIMIT, WDA_EXCLUDEFROMCAPTURE,
+    MODE_B_NOTE, STALE, WDA_EXCLUDEFROMCAPTURE,
 };
 use serde_json::{Map, Value};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::time::Instant;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{GetLastError, HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -381,11 +382,139 @@ fn role_of_class(cls: &str) -> &str {
     }
 }
 
-type ElementPage = (Vec<Map<String, Value>>, bool, Option<usize>);
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ElementFilters {
+    pub role: Option<String>,
+    pub name: Option<String>,
+    pub visible: Option<bool>,
+    pub region: Option<[i64; 4]>,
+}
 
-fn win32_element_list(hwnd: HWND, offset: usize) -> Result<ElementPage, String> {
+impl ElementFilters {
+    pub fn is_empty(&self) -> bool {
+        self.role.is_none()
+            && self.name.is_none()
+            && self.visible.is_none()
+            && self.region.is_none()
+    }
+
+    pub fn matches(&self, e: &Map<String, Value>) -> bool {
+        if let Some(want) = &self.role {
+            let got = e.get("role").and_then(|v| v.as_str()).unwrap_or("");
+            if !got.to_lowercase().contains(&want.to_lowercase()) {
+                return false;
+            }
+        }
+        if let Some(want) = &self.name {
+            let got = e.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if !got.to_lowercase().contains(&want.to_lowercase()) {
+                return false;
+            }
+        }
+        if let Some(want) = self.visible {
+            let offscreen = e
+                .get("offscreen")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if offscreen == want {
+                return false;
+            }
+        }
+        if let Some([l, t, r, b]) = self.region {
+            let rect = e.get("rect").and_then(|v| v.as_array());
+            let at = |i: usize| {
+                rect.and_then(|a| a.get(i))
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0)
+            };
+            let (x, y, w, h) = (at(0), at(1), at(2), at(3));
+            if w <= 0 || h <= 0 || x >= r || x + w <= l || y >= b || y + h <= t {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn to_value(&self) -> Value {
+        let mut m = Map::new();
+        if let Some(v) = &self.role {
+            let (v, _) = cap_text(v);
+            m.insert("role".to_string(), Value::from(v));
+        }
+        if let Some(v) = &self.name {
+            let (v, _) = cap_text(v);
+            m.insert("name".to_string(), Value::from(v));
+        }
+        if let Some(v) = self.visible {
+            m.insert("visible".to_string(), Value::from(v));
+        }
+        if let Some(v) = self.region {
+            m.insert(
+                "region".to_string(),
+                Value::from(v.iter().map(|n| Value::from(*n)).collect::<Vec<_>>()),
+            );
+        }
+        Value::Object(m)
+    }
+}
+
+fn page_empty_reason(
+    listed: usize,
+    matched: usize,
+    offset: usize,
+    filters: &ElementFilters,
+    backend: &str,
+) -> String {
+    if matched == 0 && !filters.is_empty() {
+        return format!("filters matched none of {listed} {backend} element(s)");
+    }
+    if matched > 0 && !filters.is_empty() {
+        return format!("offset {offset} is past the {matched} filtered {backend} element(s)");
+    }
+    format!("offset {offset} is past the {listed} {backend} element(s)")
+}
+
+pub fn filtered_page(
+    all: &[Map<String, Value>],
+    filters: &ElementFilters,
+    offset: usize,
+    cap: usize,
+) -> (Vec<Map<String, Value>>, usize, bool) {
+    let matched: Vec<&Map<String, Value>> = all.iter().filter(|e| filters.matches(e)).collect();
+    let total = matched.len();
+    let start = offset.min(total);
+    let end = offset.saturating_add(cap).min(total);
+    let page = matched[start..end].iter().map(|e| (*e).clone()).collect();
+    (page, total, end < total)
+}
+
+struct ElementPageParts {
+    entries: Vec<Map<String, Value>>,
+    truncated: bool,
+    next_offset: Option<usize>,
+    listed: usize,
+    matched: usize,
+}
+
+struct Win32Cache {
+    hwnd: i64,
+    at: Instant,
+    entries: Vec<Map<String, Value>>,
+}
+
+static WIN32_CACHE: LazyLock<Mutex<Option<Win32Cache>>> = LazyLock::new(|| Mutex::new(None));
+
+fn win32_all(hwnd: HWND, offset: usize) -> Result<Vec<Map<String, Value>>, String> {
+    let key = hwnd as i64;
+    if offset > 0 {
+        let cache = WIN32_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = cache.as_ref() {
+            if c.hwnd == key && c.at.elapsed() <= Duration::from_secs(5) {
+                return Ok(c.entries.clone());
+            }
+        }
+    }
     let kids = enum_child_windows(hwnd)?;
-    let mut pager = crate::uia::Pager::new(offset, ELEMENT_CAP);
     let mut entries: Vec<Map<String, Value>> = Vec::new();
     for (i, h) in kids.iter().enumerate() {
         let name = unsafe { win_text(*h) };
@@ -397,52 +526,74 @@ fn win32_element_list(hwnd: HWND, offset: usize) -> Result<ElementPage, String> 
             String::new()
         };
         let inv = cls == "Button";
-        match pager.observe(!name.is_empty() || !aid.is_empty() || inv) {
-            crate::uia::PageAction::Collect => {
-                let role = role_of_class(&cls).to_string();
-                let rect = unsafe {
-                    let mut rc = RECT::default();
-                    if GetWindowRect(*h, &mut rc) != 0 {
-                        vec![
-                            rc.left as i64,
-                            rc.top as i64,
-                            (rc.right - rc.left) as i64,
-                            (rc.bottom - rc.top) as i64,
-                        ]
-                    } else {
-                        vec![0, 0, 0, 0]
-                    }
-                };
-                let mut e = Map::new();
-                e.insert("win".to_string(), Value::from(hwnd as i64));
-                e.insert("role".to_string(), Value::from(role.clone()));
-                e.insert("name".to_string(), Value::from(name.clone()));
-                e.insert("auto_id".to_string(), Value::from(aid.clone()));
-                e.insert("rect".to_string(), Value::from(rect.clone()));
-                e.insert(
-                    "offscreen".to_string(),
-                    Value::from(rect[2] <= 0 || rect[3] <= 0),
-                );
-                e.insert("invokable".to_string(), Value::from(inv));
-                e.insert("path".to_string(), Value::from(i.to_string()));
-                e.insert("hwnd".to_string(), Value::from(*h as i64));
-                e.insert(
-                    "ref".to_string(),
-                    Value::from(format!("{}.{i}", hwnd as i64)),
-                );
-                e.insert(
-                    "fp".to_string(),
-                    Value::from(element_fp(&role, &name, &aid, inv)),
-                );
-                entries.push(e);
-            }
-            crate::uia::PageAction::Stop => break,
-            crate::uia::PageAction::Skip => {}
+        if !(inv || !name.is_empty() || !aid.is_empty()) {
+            continue;
         }
+        let role = role_of_class(&cls).to_string();
+        let rect = unsafe {
+            let mut rc = RECT::default();
+            if GetWindowRect(*h, &mut rc) != 0 {
+                vec![
+                    rc.left as i64,
+                    rc.top as i64,
+                    (rc.right - rc.left) as i64,
+                    (rc.bottom - rc.top) as i64,
+                ]
+            } else {
+                vec![0, 0, 0, 0]
+            }
+        };
+        let mut e = Map::new();
+        e.insert("win".to_string(), Value::from(key));
+        e.insert("role".to_string(), Value::from(role.clone()));
+        e.insert("name".to_string(), Value::from(name.clone()));
+        e.insert("auto_id".to_string(), Value::from(aid.clone()));
+        e.insert("rect".to_string(), Value::from(rect.clone()));
+        e.insert(
+            "offscreen".to_string(),
+            Value::from(rect[2] <= 0 || rect[3] <= 0),
+        );
+        e.insert("invokable".to_string(), Value::from(inv));
+        e.insert("path".to_string(), Value::from(i.to_string()));
+        e.insert("hwnd".to_string(), Value::from(*h as i64));
+        e.insert(
+            "ref".to_string(),
+            Value::from(format!("{key}.{i}")),
+        );
+        e.insert(
+            "fp".to_string(),
+            Value::from(element_fp(&role, &name, &aid, inv)),
+        );
+        entries.push(e);
     }
-    let truncated = pager.truncated;
-    let next_offset = pager.next_offset();
-    Ok((entries, truncated, next_offset))
+    *WIN32_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Win32Cache {
+        hwnd: key,
+        at: Instant::now(),
+        entries: entries.clone(),
+    });
+    Ok(entries)
+}
+
+fn win32_element_list(
+    hwnd: HWND,
+    offset: usize,
+    filters: &ElementFilters,
+) -> Result<ElementPageParts, String> {
+    let all = win32_all(hwnd, offset)?;
+    let (entries, matched, more) = filtered_page(&all, filters, offset, ELEMENT_CAP);
+    let truncated = more;
+    let next_offset = if more {
+        Some(offset + entries.len())
+    } else {
+        None
+    };
+    Ok(ElementPageParts {
+        entries,
+        truncated,
+        next_offset,
+        listed: all.len(),
+        matched,
+    })
 }
 
 pub struct ElementModel {
@@ -502,6 +653,186 @@ pub fn stale_ref_text(path: &str, want: &str, now: &str) -> String {
     )
 }
 
+pub fn stale_ref_race_text(path: &str, before: &str, after: &str) -> String {
+    format!(
+        "{STALE_REF}: element at path {} changed while it was read (fp {before} -> {after}). \
+         Take a fresh `elements` snapshot and retry.",
+        crate::py_repr_str(path)
+    )
+}
+
+pub fn stale_ref_moved_text(path: &str, before: &[i64], after: &[i64]) -> String {
+    let join = |v: &[i64]| {
+        v.iter()
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    format!(
+        "{STALE_REF}: element at path {} moved while it was read (rect [{}] -> [{}]). \
+         Take a fresh `elements` snapshot and retry.",
+        crate::py_repr_str(path),
+        join(before),
+        join(after)
+    )
+}
+
+pub fn moved_capture_text(capture: &[i32], now: &[i32]) -> String {
+    let join = |v: &[i32]| {
+        v.iter()
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    format!(
+        "target moved between capture and element read (capture [{}], now [{}]); retry the capture",
+        join(capture),
+        join(now)
+    )
+}
+
+pub fn stale_ref_missing_text(path: &str) -> String {
+    format!(
+        "{STALE_REF}: element at path {} was not found. Take a fresh `elements` snapshot and retry.",
+        crate::py_repr_str(path)
+    )
+}
+
+pub fn offscreen_element_text(path: &str, rect: &[i64], capture: &[i64; 4]) -> String {
+    let join = |v: &[i64]| {
+        v.iter()
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    format!(
+        "{}: element at path {} has rect [{}] with no overlap of capture [{}]; scroll it into \
+         view or capture the window that contains it.",
+        crate::gate::OFFSCREEN_ELEMENT,
+        crate::py_repr_str(path),
+        join(rect),
+        join(capture)
+    )
+}
+
+pub fn element_crop_rect(rect: &[i64], capture: [i64; 4]) -> Option<[i64; 4]> {
+    let at = |i: usize| rect.get(i).copied().unwrap_or(0);
+    let (x, y, w, h) = (at(0), at(1), at(2), at(3));
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let x0 = x.max(capture[0]);
+    let y0 = y.max(capture[1]);
+    let x1 = (x + w).min(capture[2]);
+    let y1 = (y + h).min(capture[3]);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    Some([x0, y0, x1, y1])
+}
+
+#[derive(Clone, Debug)]
+pub struct ElementSpot {
+    pub backend: String,
+    pub fp: String,
+    pub rect: Vec<i64>,
+    pub role: String,
+    pub name: String,
+    pub auto_id: String,
+    pub invokable: bool,
+}
+
+pub fn win32_element_spot(hwnd: HWND, path: &str) -> Result<Option<ElementSpot>, String> {
+    if path.contains('.') {
+        return Ok(None);
+    }
+    let idx: i64 = match path.trim().parse() {
+        Ok(n) => n,
+        Err(_) => return Ok(None),
+    };
+    let kids = enum_child_windows(hwnd)?;
+    if idx < 0 || idx as usize >= kids.len() {
+        return Ok(None);
+    }
+    let h = kids[idx as usize];
+    let read = || {
+        let name = unsafe { win_text(h) };
+        let cls = unsafe { win_class(h) };
+        let cid = unsafe { GetDlgCtrlID(h) };
+        let aid = if cid > 0 {
+            cid.to_string()
+        } else {
+            String::new()
+        };
+        let inv = cls == "Button";
+        let role = role_of_class(&cls).to_string();
+        let fp = element_fp(&role, &name, &aid, inv);
+        (fp, role, name, aid, inv)
+    };
+    let (fp_before, role, name, auto_id, invokable) = read();
+    let rect = unsafe {
+        let mut rc = RECT::default();
+        if GetWindowRect(h, &mut rc) != 0 {
+            vec![
+                rc.left as i64,
+                rc.top as i64,
+                (rc.right - rc.left) as i64,
+                (rc.bottom - rc.top) as i64,
+            ]
+        } else {
+            vec![0, 0, 0, 0]
+        }
+    };
+    let (fp_after, ..) = read();
+    if fp_before != fp_after {
+        return Err(stale_ref_race_text(path, &fp_before, &fp_after));
+    }
+    let rect_after = unsafe {
+        let mut rc = RECT::default();
+        if GetWindowRect(h, &mut rc) != 0 {
+            vec![
+                rc.left as i64,
+                rc.top as i64,
+                (rc.right - rc.left) as i64,
+                (rc.bottom - rc.top) as i64,
+            ]
+        } else {
+            vec![0, 0, 0, 0]
+        }
+    };
+    if rect != rect_after {
+        return Err(stale_ref_moved_text(path, &rect, &rect_after));
+    }
+    Ok(Some(ElementSpot {
+        backend: "win32".to_string(),
+        fp: fp_after,
+        rect,
+        role,
+        name,
+        auto_id,
+        invokable,
+    }))
+}
+
+pub fn locate_element(hwnd: HWND, path: &str) -> Result<ElementSpot, String> {
+    let mut uia_err: Option<String> = None;
+    if crate::uia::uia_available() {
+        match crate::uia::uia_element_spot(hwnd, path) {
+            Ok(Some(spot)) => return Ok(spot),
+            Ok(None) => return Err(stale_ref_missing_text(path)),
+            Err(e) => uia_err = Some(e),
+        }
+    }
+    match win32_element_spot(hwnd, path) {
+        Ok(Some(spot)) => Ok(spot),
+        Ok(None) => Err(match uia_err {
+            Some(e) => format!("{e} ({})", stale_ref_missing_text(path)),
+            None => stale_ref_missing_text(path),
+        }),
+        Err(e) => Err(e),
+    }
+}
+
 /// The identity fingerprint of one Win32 child, read from the window itself:
 /// the same four properties `win32_element_list` hashes. Read at click time on
 /// the control about to be clicked, so the Win32 fallback cannot click a
@@ -522,27 +853,44 @@ pub fn win32_identity_fp(hwnd: i64) -> String {
 }
 
 pub fn element_model(hwnd: HWND, max_depth: i64, offset: usize) -> ElementModel {
+    element_model_filtered(hwnd, max_depth, offset, &ElementFilters::default())
+}
+
+pub fn element_model_filtered(
+    hwnd: HWND,
+    max_depth: i64,
+    offset: usize,
+    filters: &ElementFilters,
+) -> ElementModel {
     let uia_avail = crate::uia::uia_available();
     let mut uia_error: Option<String> = None;
-    match crate::uia::uia_element_list(hwnd, max_depth, offset) {
-        Ok((entries, trunc, dcapped, next)) => {
-            if !entries.is_empty() {
+    match crate::uia::uia_element_list(hwnd, max_depth, offset, filters) {
+        Ok(page) => {
+            if page.listed > 0 {
                 let mut detail = Map::new();
                 detail.insert("uia_available".to_string(), Value::from(true));
                 detail.insert("uia_error".to_string(), Value::Null);
                 detail.insert("fallback".to_string(), Value::Null);
-                detail.insert("empty".to_string(), Value::from(false));
-                detail.insert("depth_capped".to_string(), Value::from(dcapped));
+                detail.insert("empty".to_string(), Value::from(page.entries.is_empty()));
+                if page.entries.is_empty() {
+                    let reason =
+                        page_empty_reason(page.listed, page.matched, offset, filters, "UIA");
+                    detail.insert("empty_reason".to_string(), Value::from(reason));
+                }
+                detail.insert("depth_capped".to_string(), Value::from(page.depth_capped));
                 detail.insert("depth_limit".to_string(), Value::from(max_depth));
+                detail.insert("matched".to_string(), Value::from(page.matched as i64));
+                if !filters.is_empty() {
+                    detail.insert("filters".to_string(), filters.to_value());
+                }
                 return ElementModel {
-                    entries,
-                    truncated: trunc,
+                    entries: page.entries,
+                    truncated: page.truncated,
                     backend: "uia".to_string(),
                     detail,
-                    next_offset: next,
+                    next_offset: page.next_offset,
                 };
             }
-            let _ = dcapped;
         }
         Err(e) => {
             uia_error = Some(e);
@@ -557,7 +905,10 @@ pub fn element_model(hwnd: HWND, max_depth: i64, offset: usize) -> ElementModel 
     detail.insert("fallback".to_string(), Value::from("win32"));
     detail.insert("depth_capped".to_string(), Value::from(false));
     detail.insert("depth_limit".to_string(), Value::from(max_depth));
-    match win32_element_list(hwnd, offset) {
+    if !filters.is_empty() {
+        detail.insert("filters".to_string(), filters.to_value());
+    }
+    match win32_element_list(hwnd, offset, filters) {
         Err(e) => {
             detail.insert("empty".to_string(), Value::from(true));
             detail.insert(
@@ -572,29 +923,34 @@ pub fn element_model(hwnd: HWND, max_depth: i64, offset: usize) -> ElementModel 
                 next_offset: None,
             }
         }
-        Ok((entries, trunc, next)) => {
-            if entries.is_empty() {
-                let reason = format!(
-                    "UIA yielded no entries{} and the win32 fallback found no children",
-                    uia_error.map(|s| format!(" ({s})")).unwrap_or_default()
-                );
+        Ok(page) => {
+            detail.insert("matched".to_string(), Value::from(page.matched as i64));
+            if page.entries.is_empty() {
+                let reason = if page.listed > 0 {
+                    page_empty_reason(page.listed, page.matched, offset, filters, "win32")
+                } else {
+                    format!(
+                        "UIA yielded no entries{} and the win32 fallback found no children",
+                        uia_error.map(|s| format!(" ({s})")).unwrap_or_default()
+                    )
+                };
                 detail.insert("empty".to_string(), Value::from(true));
                 detail.insert("empty_reason".to_string(), Value::from(reason));
                 ElementModel {
                     entries: vec![],
-                    truncated: trunc,
+                    truncated: page.truncated,
                     backend: "win32".to_string(),
                     detail,
-                    next_offset: next,
+                    next_offset: page.next_offset,
                 }
             } else {
                 detail.insert("empty".to_string(), Value::from(false));
                 ElementModel {
-                    entries,
-                    truncated: trunc,
+                    entries: page.entries,
+                    truncated: page.truncated,
                     backend: "win32".to_string(),
                     detail,
-                    next_offset: next,
+                    next_offset: page.next_offset,
                 }
             }
         }
@@ -677,6 +1033,12 @@ pub fn elements_object(
         "depth_limit".to_string(),
         detail.get("depth_limit").cloned().unwrap_or(Value::from(8)),
     );
+    if let Some(f) = detail.get("filters") {
+        o.insert("filters".to_string(), f.clone());
+    }
+    if let Some(m) = detail.get("matched") {
+        o.insert("matched".to_string(), m.clone());
+    }
     o.insert(
         "next_offset".to_string(),
         next_offset
@@ -686,16 +1048,11 @@ pub fn elements_object(
     o
 }
 
-pub fn elements_block(hwnd: HWND) -> String {
-    let m = element_model(hwnd, UIA_DEPTH_LIMIT, 0);
-    let entries: Vec<Value> = m.entries.into_iter().map(Value::Object).collect();
-    let o = elements_object(&m.backend, m.truncated, entries, &m.detail, m.next_offset);
-    crate::py_dumps_compact(&Value::Object(o))
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::UIA_DEPTH_LIMIT;
 
     fn full_win32_entry() -> Map<String, Value> {
         let mut e = Map::new();
@@ -1082,15 +1439,18 @@ mod tests {
     fn win32_offset_skips_leading_controls() {
         let _g = crate::fixture::desktop();
         let f = crate::fixture::Fixture::new();
-        let (all, _, next_all) =
-            win32_element_list(f.hwnd(), 0).expect("fixture window enumerates");
-        assert_eq!(all.len(), 3, "fixture exposes three accepted controls");
-        assert_eq!(next_all, None);
-        let (page, trunc, next) =
-            win32_element_list(f.hwnd(), 1).expect("fixture window enumerates");
-        assert_eq!(page.len(), 2, "offset 1 skips the first control");
-        assert!(!trunc);
-        assert_eq!(next, None, "short tail has no next page");
+        let none = ElementFilters::default();
+        let first = win32_element_list(f.hwnd(), 0, &none).expect("fixture window enumerates");
+        assert_eq!(
+            first.entries.len(),
+            3,
+            "fixture exposes three accepted controls"
+        );
+        assert_eq!(first.next_offset, None);
+        assert_eq!(first.matched, 3);
+        let all = first.entries;
+        let second = win32_element_list(f.hwnd(), 1, &none).expect("fixture window enumerates");
+        let (page, trunc, next) = (second.entries, second.truncated, second.next_offset);
         assert_eq!(page.len(), 2, "offset 1 skips the first control");
         assert!(!trunc);
         assert_eq!(next, None, "short tail has no next page");
@@ -1109,10 +1469,136 @@ mod tests {
             paths_of(&all[1..]),
             "page 2 must be the tail of page 1"
         );
-        let (empty, _, next_empty) =
-            win32_element_list(f.hwnd(), 99).expect("fixture window enumerates");
-        assert!(empty.is_empty());
-        assert_eq!(next_empty, None);
+        let past = win32_element_list(f.hwnd(), 99, &none).expect("fixture window enumerates");
+        assert!(past.entries.is_empty());
+        assert_eq!(past.next_offset, None);
+    }
+
+    #[test]
+    fn element_filters_match_before_paging() {
+        let entry = |role: &str, name: &str, rect: [i64; 4], offscreen: bool| {
+            let mut e = Map::new();
+            e.insert("role".to_string(), Value::from(role));
+            e.insert("name".to_string(), Value::from(name));
+            e.insert(
+                "rect".to_string(),
+                Value::from(rect.iter().map(|v| Value::from(*v)).collect::<Vec<_>>()),
+            );
+            e.insert("offscreen".to_string(), Value::from(offscreen));
+            e
+        };
+        let all = vec![
+            entry("Button", "Save", [10, 10, 40, 20], false),
+            entry("Button", "Cancel", [60, 10, 40, 20], false),
+            entry("Edit", "Name", [10, 40, 100, 20], false),
+            entry("Button", "Hidden", [0, 0, 0, 0], true),
+        ];
+        let by_role = ElementFilters {
+            role: Some("button".to_string()),
+            ..Default::default()
+        };
+        let (page, matched, more) = filtered_page(&all, &by_role, 0, 2);
+        assert_eq!(matched, 3);
+        assert!(more);
+        assert_eq!(page.len(), 2);
+        let (tail, _, tail_more) = filtered_page(&all, &by_role, 2, 2);
+        assert_eq!(tail.len(), 1);
+        assert!(!tail_more);
+        assert_eq!(tail[0]["name"], Value::from("Hidden"));
+        let visible = ElementFilters {
+            visible: Some(true),
+            ..Default::default()
+        };
+        let (page, matched, _) = filtered_page(&all, &visible, 0, 10);
+        assert_eq!(matched, 3);
+        assert!(page.iter().all(|e| e["offscreen"] == false));
+        let in_region = ElementFilters {
+            region: Some([0, 0, 50, 50]),
+            ..Default::default()
+        };
+        let (page, matched, _) = filtered_page(&all, &in_region, 0, 10);
+        assert_eq!(matched, 2, "zero-area entries never intersect");
+        assert_eq!(page.len(), 2);
+        let by_name = ElementFilters {
+            name: Some("a".to_string()),
+            ..Default::default()
+        };
+        let (_, matched, _) = filtered_page(&all, &by_name, 0, 10);
+        assert_eq!(matched, 3, "name match is a case-insensitive substring");
+        assert!(ElementFilters::default().is_empty());
+    }
+
+    #[test]
+    fn filtered_empty_reason_never_contradicts_matched() {
+        let f = ElementFilters {
+            role: Some("Button".to_string()),
+            ..Default::default()
+        };
+        let past = page_empty_reason(3, 3, 3, &f, "win32");
+        assert!(past.contains("past the 3 filtered"), "{past}");
+        assert!(!past.contains("matched none"), "{past}");
+        let none = page_empty_reason(3, 0, 0, &f, "win32");
+        assert!(none.contains("matched none of 3"), "{none}");
+        let plain = page_empty_reason(3, 3, 3, &ElementFilters::default(), "win32");
+        assert!(plain.contains("past the 3 win32"), "{plain}");
+    }
+
+    #[test]
+    fn element_crop_intersects_and_rejects_empty() {
+        assert_eq!(
+            element_crop_rect(&[10, 20, 30, 40], [0, 0, 100, 100]),
+            Some([10, 20, 40, 60])
+        );
+        assert_eq!(
+            element_crop_rect(&[-10, -10, 30, 40], [0, 0, 100, 100]),
+            Some([0, 0, 20, 30])
+        );
+        assert_eq!(
+            element_crop_rect(&[200, 200, 30, 40], [0, 0, 100, 100]),
+            None
+        );
+        assert_eq!(element_crop_rect(&[10, 10, 0, 40], [0, 0, 100, 100]), None);
+        assert_eq!(
+            element_crop_rect(&[100, 20, 30, 40], [0, 0, 100, 100]),
+            None
+        );
+        assert_eq!(element_crop_rect(&[], [0, 0, 100, 100]), None);
+    }
+
+    #[test]
+    fn stale_and_offscreen_texts_are_typed() {
+        assert!(stale_ref_missing_text("0.1").starts_with("stale_ref:"));
+        let moved = stale_ref_moved_text("0.1", &[1, 2, 3, 4], &[5, 6, 7, 8]);
+        assert!(moved.starts_with("stale_ref:"));
+        assert!(moved.contains("[1,2,3,4] -> [5,6,7,8]"), "{moved}");
+        let cap_moved = moved_capture_text(&[1, 2, 3, 4], &[1, 2, 3, 5]);
+        assert!(cap_moved.contains("[1,2,3,4]"), "{cap_moved}");
+        assert!(cap_moved.contains("[1,2,3,5]"), "{cap_moved}");
+        assert!(
+            offscreen_element_text("0.1", &[0, 0, 0, 0], &[0, 0, 10, 10])
+                .starts_with("offscreen_element:")
+        );
+    }
+
+    #[test]
+    fn win32_element_spot_reads_the_fixture_children() {
+        let _g = crate::fixture::desktop();
+        let f = crate::fixture::Fixture::new();
+        let spot = win32_element_spot(f.hwnd(), "0")
+            .expect("spot reads")
+            .expect("child 0 exists");
+        assert_eq!(spot.backend, "win32");
+        assert_eq!(spot.rect.len(), 4);
+        assert!(!spot.fp.is_empty());
+        assert!(win32_element_spot(f.hwnd(), "999")
+            .expect("no error")
+            .is_none());
+        assert!(win32_element_spot(f.hwnd(), "0.1")
+            .expect("no error")
+            .is_none());
+        assert!(win32_element_spot(f.hwnd(), "nope")
+            .expect("no error")
+            .is_none());
     }
 
     #[test]

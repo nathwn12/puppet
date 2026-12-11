@@ -1,6 +1,6 @@
 use crate::cap::{bitblt_grab, finalize, Img};
 use crate::dxgi::{dxgi_grab, dxgi_outputs, pick_output};
-use crate::shot::{capture_window, elements_block};
+use crate::shot::capture_window;
 use crate::{
     display_monitor_handles, display_monitors, image_block, monitor_device, py_round_n,
     screenshot_ok, text_block, tool_err_blocks, virtual_rect, FORMULA,
@@ -24,15 +24,21 @@ pub struct ShotArgs {
     pub quality: Option<i64>,
     pub grid: bool,
     pub allow_crop_fallback: bool,
-    pub elements: bool,
     /// Optional absolute path: the exact encoded bytes are also written to
     /// this path (parent dirs created) and the payload gains
-    /// `out:{path,bytes,fmt}`. PNG when `out` is set and `fmt` is omitted
-    /// (a diff needs lossless pixels). The inline image still returns.
+    /// `out:{path,bytes,fmt}`. The format follows `fmt` (jpeg by default,
+    /// including when `out` is set and `fmt` is omitted). The inline image still returns.
     pub out: Option<String>,
+    pub overwrite: bool,
     /// Structured target lock (object or selector string); wins over
     /// `window` when present. Captured without activation or restore.
     pub target: Option<Value>,
+    /// Optional element path (or `ref` from `elements`): crop the capture to
+    /// that control's rectangle instead of the whole window.
+    pub element: Option<String>,
+    /// Optional fingerprint the caller verified against its snapshot. A
+    /// mismatch refuses with `stale_ref` and no image.
+    pub expect_fp: Option<String>,
 }
 
 pub(crate) fn revalidate_locked(locked: &Option<crate::target::TargetLock>) -> Result<(), String> {
@@ -131,7 +137,7 @@ fn py_int_elem(v: &Value) -> Option<i64> {
     }
 }
 
-fn parse_region(region: &Option<Vec<Value>>) -> Result<Option<[i64; 4]>, String> {
+pub(crate) fn parse_region(region: &Option<Vec<Value>>) -> Result<Option<[i64; 4]>, String> {
     match region {
         None => Ok(None),
         Some(v) => {
@@ -155,6 +161,16 @@ fn parse_region(region: &Option<Vec<Value>>) -> Result<Option<[i64; 4]>, String>
             }
             Ok(Some(r))
         }
+    }
+}
+
+fn element_path_arg(s: &str, hwnd: i64) -> String {
+    let t = s.trim();
+    let t = t.strip_prefix("path:").map(str::trim).unwrap_or(t);
+    let prefix = format!("{hwnd}.");
+    match t.strip_prefix(&prefix) {
+        Some(rest) => rest.to_string(),
+        None => t.to_string(),
     }
 }
 
@@ -251,6 +267,15 @@ pub fn screenshot_window(a: &ShotArgs) -> String {
         Ok(r) => r,
         Err(e) => return shot_err_list(vec![e]),
     };
+    let element = match a.element.as_deref() {
+        Some(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        _ => None,
+    };
+    if element.is_some() && region.is_some() {
+        return shot_err_list(vec![
+            "error: bad_region: region cannot be combined with element".to_string(),
+        ]);
+    }
     if let Err(e) = revalidate_locked(&locked) {
         return shot_err_list(vec![format!("error: {}", e)]);
     }
@@ -260,15 +285,96 @@ pub fn screenshot_window(a: &ShotArgs) -> String {
     };
     let (dl, dt) = (cap.dwm[0] as i64, cap.dwm[1] as i64);
     let (sw, sh) = (cap.img.w as i64, cap.img.h as i64);
-    let (kind, cx0, cy0, cx1, cy1) = match region {
-        Some(r) => (
-            "region",
-            dl.max(r[0]),
-            dt.max(r[1]),
-            (dl + sw).min(r[2]),
-            (dt + sh).min(r[3]),
-        ),
-        None => ("window", dl, dt, dl + sw, dt + sh),
+    let capture_rect = [dl, dt, dl + sw, dt + sh];
+    let mut element_block: Option<Map<String, Value>> = None;
+    let (kind, cx0, cy0, cx1, cy1) = match element {
+        Some(sel) => {
+            let path = element_path_arg(&sel, hwnd as i64);
+            let (dwm_before, _) = crate::dwm_rect(hwnd);
+            if dwm_before != cap.dwm {
+                return shot_err_list(vec![format!(
+                    "error: capture_unavailable: {}",
+                    crate::shot::moved_capture_text(&cap.dwm, &dwm_before)
+                )]);
+            }
+            let spot = match crate::shot::locate_element(hwnd, &path) {
+                Ok(s) => s,
+                Err(e) => return shot_err_list(vec![format!("error: {e}")]),
+            };
+            let (dwm_after, _) = crate::dwm_rect(hwnd);
+            if dwm_after != cap.dwm {
+                return shot_err_list(vec![format!(
+                    "error: capture_unavailable: {}",
+                    crate::shot::moved_capture_text(&cap.dwm, &dwm_after)
+                )]);
+            }
+            let want = a
+                .expect_fp
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            if let Some(w) = want.as_deref() {
+                if spot.fp != w {
+                    return shot_err_list(vec![format!(
+                        "error: {}",
+                        crate::shot::stale_ref_text(&path, w, &spot.fp)
+                    )]);
+                }
+            }
+            let crop = match crate::shot::element_crop_rect(&spot.rect, capture_rect) {
+                Some(c) => c,
+                None => {
+                    return shot_err_list(vec![format!(
+                        "error: {}",
+                        crate::shot::offscreen_element_text(&path, &spot.rect, &capture_rect)
+                    )])
+                }
+            };
+            let matched = want.as_deref().map(|w| w == spot.fp);
+            let mut eb = Map::new();
+            eb.insert("path".to_string(), Value::from(path));
+            eb.insert("fp".to_string(), Value::from(spot.fp));
+            eb.insert(
+                "expect_fp".to_string(),
+                want.map(|w| {
+                    let (w, _) = crate::shot::cap_text(&w);
+                    Value::from(w)
+                })
+                .unwrap_or(Value::Null),
+            );
+            eb.insert(
+                "fp_matched".to_string(),
+                matched.map(Value::from).unwrap_or(Value::Null),
+            );
+            eb.insert("backend".to_string(), Value::from(spot.backend));
+            eb.insert("role".to_string(), Value::from(spot.role));
+            let (name, _) = crate::shot::cap_text(&spot.name);
+            eb.insert("name".to_string(), Value::from(name));
+            eb.insert("auto_id".to_string(), Value::from(spot.auto_id));
+            eb.insert("invokable".to_string(), Value::from(spot.invokable));
+            eb.insert(
+                "rect".to_string(),
+                Value::from(
+                    spot.rect
+                        .iter()
+                        .map(|v| Value::from(*v))
+                        .collect::<Vec<_>>(),
+                ),
+            );
+            element_block = Some(eb);
+            ("element", crop[0], crop[1], crop[2], crop[3])
+        }
+        None => match region {
+            Some(r) => (
+                "region",
+                dl.max(r[0]),
+                dt.max(r[1]),
+                (dl + sw).min(r[2]),
+                (dt + sh).min(r[3]),
+            ),
+            None => ("window", dl, dt, dl + sw, dt + sh),
+        },
     };
     if cx1 <= cx0 || cy1 <= cy0 {
         return shot_err_list(vec![
@@ -305,7 +411,7 @@ pub fn screenshot_window(a: &ShotArgs) -> String {
     };
     let out_obj: Option<Map<String, Value>> = match a.out.as_deref() {
         None => None,
-        Some(path) => match crate::cap::write_bytes_out(path, &data) {
+        Some(path) => match crate::cap::write_bytes_out(path, &data, a.overwrite) {
             Ok(()) => Some(crate::cap::out_object(path, data.len(), &f)),
             Err(e) => return shot_err_list(vec![e]),
         },
@@ -396,6 +502,9 @@ pub fn screenshot_window(a: &ShotArgs) -> String {
     }
     cmap.insert("capture".to_string(), Value::from(capt));
     cmap.insert("formula".to_string(), Value::from(FORMULA));
+    if let Some(eb) = element_block {
+        cmap.insert("element".to_string(), Value::Object(eb));
+    }
     let warnings = warnings_of(a.quality, q, &f);
     if !warnings.is_empty() {
         cmap.insert("warnings".to_string(), Value::from(warnings));
@@ -424,19 +533,13 @@ pub fn screenshot_window(a: &ShotArgs) -> String {
     } else {
         "image/jpeg"
     };
-    let mut blocks = vec![
+    let blocks = vec![
         image_block(
             &base64::engine::general_purpose::STANDARD.encode(&data),
             mime,
         ),
         text_block(&crate::py_dumps(&Value::Object(cmap.clone()))),
     ];
-    if a.elements {
-        if let Err(e) = revalidate_locked(&locked) {
-            return shot_err_list(vec![format!("error: {}", e)]);
-        }
-        blocks.push(text_block(&elements_block(hwnd)));
-    }
     screenshot_ok(&blocks, &Value::Object(cmap))
 }
 
@@ -445,7 +548,7 @@ pub fn screenshot_window(a: &ShotArgs) -> String {
 pub fn monitor_rect(mons: &[[i32; 4]], display: i64) -> Result<[i32; 4], String> {
     if display < 0 || display >= mons.len() as i64 {
         return Err(format!(
-            "error: bad_display: display {display} out of range (0..{})",
+            "error: internal: display {display} out of range (0..{})",
             mons.len() as i64 - 1
         ));
     }
@@ -697,16 +800,11 @@ pub fn screenshot_desktop(a: &ShotArgs) -> String {
     };
     let out_obj: Option<Map<String, Value>> = match a.out.as_deref() {
         None => None,
-        Some(path) => match crate::cap::write_bytes_out(path, &data) {
+        Some(path) => match crate::cap::write_bytes_out(path, &data, a.overwrite) {
             Ok(()) => Some(crate::cap::out_object(path, data.len(), &f)),
             Err(e) => return shot_err_list(vec![e]),
         },
     };
-    if (scale - ih as f64 / sh as f64).abs() * (sw.max(sh) as f64) > 1.0 {
-        return shot_err_list(vec![
-            "error: capture_failed: non-uniform scale after resize".to_string(),
-        ]);
-    }
     let mut cmap = Map::new();
     let mut im = Map::new();
     im.insert("w".to_string(), Value::from(iw));
@@ -770,52 +868,42 @@ pub fn screenshot_desktop(a: &ShotArgs) -> String {
     if let Some(o) = out_obj {
         cmap.insert("out".to_string(), Value::from(o));
     }
-    let elements_hwnd = if a.elements {
-        if fg_at_entry.is_null() {
-            return shot_err_list(vec![
-                "error: bad_window: elements needs a window (no foreground window)".to_string(),
-            ]);
-        }
-        Some(fg_at_entry)
-    } else {
-        None
-    };
-    if let Some(fg) = elements_hwnd {
-        let mut ew = Map::new();
-        ew.insert("hwnd".to_string(), Value::from(fg as i64));
-        ew.insert(
-            "exe".to_string(),
-            Value::from(crate::exe_of_pid(crate::pid_of(fg))),
-        );
-        ew.insert(
-            "title".to_string(),
-            Value::from(unsafe { crate::win_text(fg) }),
-        );
-        cmap.insert("elements_window".to_string(), Value::from(ew));
-    }
     let mime = if f == "png" {
         "image/png"
     } else {
         "image/jpeg"
     };
-    let mut blocks = vec![
+    let blocks = vec![
         image_block(
             &base64::engine::general_purpose::STANDARD.encode(&data),
             mime,
         ),
         text_block(&crate::py_dumps(&Value::Object(cmap.clone()))),
     ];
-    if let Some(fg) = elements_hwnd {
-        blocks.push(text_block(&elements_block(fg)));
-    }
     screenshot_ok(&blocks, &Value::Object(cmap))
 }
 
 pub fn dispatch_screenshot(a: &ShotArgs) -> String {
+    let has_element = a.element.as_deref().is_some_and(|s| !s.trim().is_empty());
+    if has_element && a.window.is_none() && a.target.is_none() {
+        return shot_err_list(vec![
+            "error: bad_window: element needs window or target".to_string(),
+        ]);
+    }
+    let has_fp = a.expect_fp.as_deref().is_some_and(|s| !s.trim().is_empty());
+    if has_fp && !has_element {
+        return shot_err_list(vec![
+            "error: bad_target: expect_fp needs element".to_string()
+        ]);
+    }
     if a.window.is_some() || a.target.is_some() {
         screenshot_window(a)
-    } else {
+    } else if a.region.is_some() {
         screenshot_desktop(a)
+    } else {
+        shot_err_list(vec![
+            "error: bad_region: screenshot needs window/target or region".to_string(),
+        ])
     }
 }
 
@@ -854,11 +942,24 @@ mod tests {
             rev_cap < cap,
             "revalidate_locked must precede capture_window on the path"
         );
-        let walk = src.find("elements_block(hwnd)").expect("element walk");
-        let rev_walk = src[..walk].rfind(call).expect("elements-path revalidate");
+        let walk = src.find("locate_element(hwnd").expect("element read");
+        let rev_walk = src[..walk].rfind(call).expect("element-path revalidate");
         assert!(
             rev_walk < walk,
-            "revalidate_locked must precede elements_block on the path"
+            "revalidate_locked must precede locate_element on the path"
+        );
+    }
+
+    #[test]
+    fn element_crop_brackets_locate_with_the_capture_origin() {
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/screen.rs"))
+            .expect("screen.rs readable");
+        let locate = src.find("locate_element(hwnd").expect("element locate");
+        let pre = src[..locate].rfind("dwm_rect(hwnd)").expect("pre-locate origin read");
+        let post = locate + src[locate..].find("dwm_rect(hwnd)").expect("post-locate origin read");
+        assert!(
+            pre < locate && post > locate,
+            "the capture origin must be checked around locate: pre={pre} locate={locate} post={post}"
         );
     }
 
@@ -877,9 +978,11 @@ mod tests {
             quality: Some(80),
             grid: false,
             allow_crop_fallback: false,
-            elements: false,
             target: None,
             out: None,
+            overwrite: false,
+            element: None,
+            expect_fp: None,
         });
         assert!(
             out.contains("target_gone"),
@@ -906,13 +1009,126 @@ mod tests {
             quality: Some(80),
             grid: false,
             allow_crop_fallback: false,
-            elements: false,
             target: Some(serde_json::json!({"hwnd": hwnd})),
             out: None,
+            overwrite: false,
+            element: None,
+            expect_fp: None,
         });
         assert!(
             out.contains("target_gone"),
             "expected target_gone, got: {out}"
+        );
+    }
+
+    fn shot_payload(out: &str) -> Value {
+        let v: Value = serde_json::from_str(out).expect("screenshot result is JSON");
+        v.get("structuredContent")
+            .cloned()
+            .expect("screenshot carries structuredContent")
+    }
+
+    fn window_args(hwnd: i64) -> ShotArgs {
+        ShotArgs {
+            display: -1,
+            region: None,
+            window: None,
+            max_px: Some(320),
+            fmt: "png".to_string(),
+            quality: Some(80),
+            grid: false,
+            allow_crop_fallback: false,
+            target: Some(serde_json::json!({ "hwnd": hwnd })),
+            out: None,
+            overwrite: false,
+            element: None,
+            expect_fp: None,
+        }
+    }
+
+    #[test]
+    fn screenshot_element_crop_matches_the_element_rect() {
+        let _g = crate::fixture::desktop();
+        let f = crate::fixture::Fixture::new();
+        if let Ok(ms) = std::env::var("PUPPET_HOLD_MS") {
+            let ms: u64 = ms.parse().unwrap_or(0);
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+        let hwnd = f.hwnd_i64();
+        let model = crate::shot::element_model(f.hwnd(), crate::UIA_DEPTH_LIMIT, 0);
+        let entry = model.entries.first().expect("fixture has elements").clone();
+        let path = entry
+            .get("path")
+            .and_then(|v| v.as_str())
+            .expect("path")
+            .to_string();
+        let fp = entry
+            .get("fp")
+            .and_then(|v| v.as_str())
+            .expect("fp")
+            .to_string();
+        let rect: Vec<i64> = entry
+            .get("rect")
+            .and_then(|v| v.as_array())
+            .expect("rect")
+            .iter()
+            .map(|v| v.as_i64().expect("int edge"))
+            .collect();
+        let out = screenshot_window(&ShotArgs {
+            element: Some(format!("{hwnd}.{path}")),
+            expect_fp: Some(fp.clone()),
+            ..window_args(hwnd)
+        });
+        let p = shot_payload(&out);
+        assert_eq!(p["source"]["kind"], Value::from("element"));
+        assert_eq!(p["element"]["path"], Value::from(path.clone()));
+        assert_eq!(p["element"]["fp"], Value::from(fp.clone()));
+        assert_eq!(p["element"]["fp_matched"], Value::from(true));
+        assert_eq!(p["source"]["w"], Value::from(rect[2].max(0)));
+        assert_eq!(p["source"]["h"], Value::from(rect[3].max(0)));
+        let stale = screenshot_window(&ShotArgs {
+            element: Some(format!("path:{path}")),
+            expect_fp: Some("0".repeat(16)),
+            ..window_args(hwnd)
+        });
+        assert!(stale.contains("stale_ref"), "want stale_ref, got: {stale}");
+        let both = screenshot_window(&ShotArgs {
+            region: Some(vec![
+                Value::from(0),
+                Value::from(0),
+                Value::from(10),
+                Value::from(10),
+            ]),
+            element: Some(path),
+            ..window_args(hwnd)
+        });
+        assert!(
+            both.contains("bad_region"),
+            "region+element must refuse, got: {both}"
+        );
+        let orphan = dispatch_screenshot(&ShotArgs {
+            target: None,
+            region: Some(vec![
+                Value::from(0),
+                Value::from(0),
+                Value::from(10),
+                Value::from(10),
+            ]),
+            element: Some("0".to_string()),
+            ..window_args(hwnd)
+        });
+        assert!(
+            orphan.contains("bad_window"),
+            "element without a window must refuse, got: {orphan}"
+        );
+        let fp_only = dispatch_screenshot(&ShotArgs {
+            element: None,
+            expect_fp: Some("abc".to_string()),
+            ..window_args(hwnd)
+        });
+        assert!(
+            fp_only.contains("bad_target"),
+            "expect_fp without element must refuse, got: {fp_only}"
         );
     }
 
@@ -954,112 +1170,6 @@ mod tests {
             got, want,
             "monitors.rects must mirror cursor.screens: [l,t,r,b] per monitor"
         );
-    }
-
-    #[test]
-    fn desktop_screenshot_names_the_elements_window() {
-        let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
-        let hwnd = f.hwnd_i64();
-        script_foreground(&[hwnd]);
-        let out = screenshot_desktop(&ShotArgs {
-            display: -1,
-            region: Some(vec![
-                Value::from(0),
-                Value::from(0),
-                Value::from(64),
-                Value::from(64),
-            ]),
-            window: None,
-            max_px: Some(64),
-            fmt: "png".to_string(),
-            quality: Some(80),
-            grid: false,
-            allow_crop_fallback: false,
-            elements: true,
-            target: None,
-            out: None,
-        });
-        let outer: Value = serde_json::from_str(&out).expect("outer frame");
-        let sc = outer
-            .get("structuredContent")
-            .expect("structuredContent carries the coordinate map");
-        let ew = sc
-            .get("elements_window")
-            .expect("elements:true must add elements_window to the payload");
-        assert_eq!(
-            ew.get("hwnd").and_then(|v| v.as_i64()),
-            Some(hwnd),
-            "elements_window must be the window the element block describes"
-        );
-        for k in ["exe", "title"] {
-            assert!(
-                ew.get(k).and_then(|v| v.as_str()).is_some(),
-                "elements_window needs {k}: {ew}"
-            );
-        }
-    }
-
-    #[test]
-    fn elements_window_keeps_the_handle_sampled_at_call_start() {
-        let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
-        let hwnd = f.hwnd_i64();
-        let g = crate::fixture::Fixture::new();
-        let moved = g.hwnd_i64();
-        script_foreground(&[hwnd, moved]);
-        let out = screenshot_desktop(&ShotArgs {
-            display: -1,
-            region: Some(vec![
-                Value::from(0),
-                Value::from(0),
-                Value::from(64),
-                Value::from(64),
-            ]),
-            window: None,
-            max_px: Some(64),
-            fmt: "png".to_string(),
-            quality: Some(80),
-            grid: false,
-            allow_crop_fallback: false,
-            elements: true,
-            target: None,
-            out: None,
-        });
-        let outer: Value = serde_json::from_str(&out).expect("outer frame");
-        let sc = outer
-            .get("structuredContent")
-            .expect("structuredContent carries the coordinate map");
-        let ew = sc
-            .get("elements_window")
-            .expect("elements:true must add elements_window to the payload");
-        assert_eq!(
-            ew.get("hwnd").and_then(|v| v.as_i64()),
-            Some(hwnd),
-            "a foreground switch after the first sample must not re-name the block; \
-             got {ew}"
-        );
-        let blocks = outer["content"].as_array().expect("content blocks");
-        let block: Value = serde_json::from_str(
-            blocks
-                .last()
-                .and_then(|b| b["text"].as_str())
-                .expect("the element block is the last content block"),
-        )
-        .expect("element block is JSON");
-        let entries = block["elements"].as_array().expect("elements array");
-        assert!(
-            !entries.is_empty(),
-            "the fixture window has controls; an empty walk would make this \
-             assertion vacuous"
-        );
-        for e in entries {
-            assert_eq!(
-                e["win"].as_i64(),
-                Some(hwnd),
-                "every entry must belong to the named window: {e}"
-            );
-        }
     }
 
     #[test]

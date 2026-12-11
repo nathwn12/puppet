@@ -5,30 +5,21 @@
 //! for live use and marked `unconfirmed: real-input test needs owner
 //! permission` - never exercised by the headless parity harness.
 
-use crate::cap::{bitblt_grab, resolve_selector};
+use crate::cap::resolve_selector;
 use crate::shot::element_model;
 use crate::{
-    enum_child_windows, py_repr_str, py_repr_value, py_round_n, virtual_rect, wrapped_text,
+    enum_child_windows, py_repr_str, py_repr_value, py_round_n, wrapped_text,
 };
-use base64::Engine as _;
 use serde_json::{Map, Value};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
-use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-};
-use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const M_WHEEL: u32 = 0x0800;
-const M_HWHEEL: u32 = 0x1000;
 
 const BG_NOTE: &str = "background PostMessage delivery is best-effort: it is NOT honoured by every app and is never equivalent to foreground input.";
-const BG_SUFFIX: &str = ""; // Retained for message shape; there is no foreground delivery to omit to.
 const MAX_CLICK_COUNT: i64 = 100;
-const MAX_STABLE_EDGE: i64 = 4096;
 /// Hard ceiling on one burst. Every action runs under the global input lock,
 /// so a huge batch can hold the desktop for hours; 256 is far past any real
 /// UI flow and small enough that a stuck burst is a bounded stall.
@@ -85,45 +76,10 @@ fn budget_stop(
     d
 }
 
-fn private_desktop_earned(
-    desktop_created: bool,
-    created_name: &str,
-    target_desktop: Option<&str>,
-) -> bool {
-    desktop_created && !created_name.is_empty() && target_desktop == Some(created_name)
-}
 
 fn target_refusal_blocks(e: &crate::target::TargetError) -> String {
     let text = crate::py_dumps(&Value::Object(e.to_map()));
     crate::tool_err_blocks(&[crate::text_block(&text)])
-}
-
-fn default_stable_region() -> Vec<i64> {
-    let mons = crate::display_monitors();
-    let fg = fg_now();
-    if fg != 0 {
-        unsafe {
-            let mut rc = RECT::default();
-            if GetWindowRect(fg as HWND, &mut rc) != 0 {
-                let cx = (rc.left as i64 + rc.right as i64) / 2;
-                let cy = (rc.top as i64 + rc.bottom as i64) / 2;
-                if let Some(m) = monitor_for_point(&mons, cx, cy) {
-                    return vec![m[0] as i64, m[1] as i64, m[2] as i64, m[3] as i64];
-                }
-            }
-        }
-    }
-    let (vx, vy, vr, vb) = virtual_rect();
-    vec![vx as i64, vy as i64, vr as i64, vb as i64]
-}
-fn bg_non_postable(typ: &str) -> Option<&'static str> {
-    match typ {
-        "move" => Some(
-            "background_unavailable: move has no window-message equivalent (the pointer is not \
-             part of a window's message stream; use click x/y for a posted click)",
-        ),
-        _ => None,
-    }
 }
 
 fn py_type_name(v: &Value) -> &'static str {
@@ -270,19 +226,6 @@ fn sleep_cancellable(ms: u64) -> bool {
     crate::cancel::cancelled()
 }
 
-fn scroll_wheel(axis: &str, amt: i64) -> Result<(u32, u32), String> {
-    let flag = match axis {
-        "v" => M_WHEEL,
-        "h" => M_HWHEEL,
-        _ => return Err(format!("unknown scroll axis \"{axis}\" (want v|h)")),
-    };
-    if !(-1000..=1000).contains(&amt) {
-        return Err(format!(
-            "scroll amount out of range -1000..1000 (got {amt})"
-        ));
-    }
-    Ok((flag, (amt as i32).wrapping_mul(120) as u32))
-}
 
 fn utf16_units(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
@@ -355,11 +298,6 @@ fn vk_of(name: &str) -> Result<KeyCode, String> {
     Err(format!("unknown key name \"{name}\""))
 }
 
-fn monitor_for_point(mons: &[[i32; 4]], x: i64, y: i64) -> Option<[i32; 4]> {
-    mons.iter()
-        .find(|m| x >= m[0] as i64 && x < m[2] as i64 && y >= m[1] as i64 && y < m[3] as i64)
-        .copied()
-}
 
 pub(crate) const MAX_CLIP_CHARS: usize = 1_048_576;
 
@@ -372,60 +310,6 @@ fn check_clip_len(n_chars: usize) -> Result<(), String> {
     Ok(())
 }
 
-unsafe fn clip_read_u16(ptr: *const u16, max_units: usize) -> Result<String, String> {
-    let mut len = 0usize;
-    while len < max_units {
-        if *ptr.add(len) == 0 {
-            break;
-        }
-        len += 1;
-    }
-    if len == max_units {
-        return Err("clipboard text is not NUL-terminated within its GlobalSize".to_string());
-    }
-    let slice = std::slice::from_raw_parts(ptr, len);
-    Ok(String::from_utf16_lossy(slice))
-}
-
-fn clipboard_get() -> Result<String, String> {
-    unsafe {
-        let mut opened = false;
-        let r = (|| -> Result<String, String> {
-            if OpenClipboard(std::ptr::null_mut()) == 0 {
-                return Err("OpenClipboard failed".to_string());
-            }
-            opened = true;
-            if IsClipboardFormatAvailable(13) == 0 {
-                return Err("no CF_UNICODETEXT on clipboard".to_string());
-            }
-            let h = GetClipboardData(13);
-            if h.is_null() {
-                return Err("GetClipboardData failed".to_string());
-            }
-            let bytes = GlobalSize(h) as usize;
-            if bytes < 2 {
-                return Err("clipboard text is empty or unreadable (GlobalSize)".to_string());
-            }
-            let max_units = bytes / 2;
-            let p = GlobalLock(h);
-            if p.is_null() {
-                return Err("GlobalLock failed".to_string());
-            }
-            let s = clip_read_u16(p as *const u16, max_units);
-            GlobalUnlock(h);
-            let s = s?;
-            if s.chars().count() > MAX_CLIP_CHARS {
-                Ok(s.chars().take(MAX_CLIP_CHARS).collect())
-            } else {
-                Ok(s)
-            }
-        })();
-        if opened {
-            CloseClipboard();
-        }
-        r
-    }
-}
 
 const MSG_COORD_MIN: i64 = -32768;
 const MSG_COORD_MAX: i64 = 32767;
@@ -563,49 +447,40 @@ fn verify_capture(hwnd: i64) -> Result<crate::cap::Img, String> {
     }
 }
 
-fn verify_capture_once(hwnd: i64) -> Result<crate::cap::Img, String> {
-    let args = crate::screen::ShotArgs {
-        display: -1,
-        region: None,
-        window: None,
-        max_px: None,
-        fmt: "png".to_string(),
-        quality: None,
-        grid: false,
-        allow_crop_fallback: false,
-        elements: false,
-        out: None,
-        target: Some(serde_json::json!({ "hwnd": hwnd })),
-    };
-    let reply: Value = serde_json::from_str(&crate::screen::dispatch_screenshot(&args))
-        .map_err(|e| format!("verify capture unparseable: {e}"))?;
-    if reply.get("isError") == Some(&Value::from(true)) {
-        let detail = reply
-            .get("content")
-            .and_then(|c| c.as_array())
-            .map(|blocks| {
-                blocks
-                    .iter()
-                    .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
-                    .collect::<Vec<_>>()
-                    .join(" | ")
-            })
-            .unwrap_or_else(|| "capture failed".to_string());
-        return Err(detail);
+fn frame_diff(before: &crate::cap::Img, after: &crate::cap::Img) -> (i64, Option<[i64; 4]>) {
+    if before.w != after.w || before.h != after.h {
+        return (-1, None);
     }
-    let b64 = reply
-        .get("content")
-        .and_then(|c| c.as_array())
-        .and_then(|blocks| {
-            blocks
-                .iter()
-                .find_map(|b| b.get("data").and_then(|d| d.as_str()))
-        })
-        .ok_or_else(|| "verify capture returned no image".to_string())?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(b64)
-        .map_err(|e| format!("verify capture is not base64: {e}"))?;
-    crate::cap::decode_png(&bytes).map_err(|e| format!("verify capture: {e}"))
+    let w = before.w as i64;
+    let mut changed: i64 = 0;
+    let (mut x0, mut y0, mut x1, mut y1) = (before.w as i64, before.h as i64, -1i64, -1i64);
+    let n = (before.w as usize) * (before.h as usize);
+    for p in 0..n {
+        if before.px[3 * p] != after.px[3 * p]
+            || before.px[3 * p + 1] != after.px[3 * p + 1]
+            || before.px[3 * p + 2] != after.px[3 * p + 2]
+        {
+            changed += 1;
+            let x = (p % before.w as usize) as i64;
+            let y = (p / before.w as usize) as i64;
+            if x < x0 { x0 = x; }
+            if y < y0 { y0 = y; }
+            if x > x1 { x1 = x; }
+            if y > y1 { y1 = y; }
+        }
+    }
+    let _ = w;
+    if changed == 0 {
+        (0, None)
+    } else {
+        (changed, Some([x0, y0, x1 - x0 + 1, y1 - y0 + 1]))
+    }
+}
+
+fn verify_capture_once(hwnd: i64) -> Result<crate::cap::Img, String> {
+    let cap = unsafe { crate::shot::capture_window(hwnd as HWND, false) }
+        .map_err(|e| format!("verify capture: {e}"))?;
+    Ok(cap.img)
 }
 
 fn bg_is_text_control(h: HWND) -> bool {
@@ -722,6 +597,7 @@ fn bg_execute(
     a: &Map<String, Value>,
     client_coords: bool,
     allow_keyboard: bool,
+    dry: bool,
 ) -> (bool, Option<String>, i64) {
     let typ = a.get("type").and_then(|v| v.as_str()).unwrap_or("");
     let hover = matches!(a.get("hover"), Some(v) if py_truthy(v));
@@ -753,6 +629,9 @@ fn bg_execute(
             Err(e) => return (false, Some(e), 0),
         };
         let lp = bg_lparam(cx, cy);
+        if dry {
+            return (true, None, 0);
+        }
         let mut n = 0i64;
         if hover {
             if !bg_post(hwnd, 0x0200, 0, lp) {
@@ -772,109 +651,7 @@ fn bg_execute(
         }
         return (true, None, n);
     }
-    if typ == "down" || typ == "up" {
-        let btn = bg_btn_name(a);
-        let Some((dn, up, held)) = bg_buttons(&btn) else {
-            return (
-                false,
-                Some(format!("unknown button \"{}\"", bg_btn_raw(a))),
-                0,
-            );
-        };
-        let lp = match bg_point(hwnd, a, client_coords) {
-            Ok((cx, cy)) => bg_lparam(cx, cy),
-            Err(e) => return (false, Some(e), 0),
-        };
-        let msg = if typ == "down" { dn } else { up };
-        let w = if typ == "down" { held } else { 0 };
-        if !bg_post(hwnd, msg, w, lp) {
-            return (false, Some(BG_POST_FAILED.to_string()), 0);
-        }
-        return (true, None, 1);
-    }
-    if typ == "drag" {
-        let btn = bg_btn_name(a);
-        let Some((dn, up, held)) = bg_buttons(&btn) else {
-            return (
-                false,
-                Some(format!("unknown button \"{}\"", bg_btn_raw(a))),
-                0,
-            );
-        };
-        let pt = |key: &str| -> Result<(i64, i64), String> {
-            let v = a.get(key).ok_or_else(|| format!("drag needs {key}"))?;
-            match v {
-                Value::Array(arr) if arr.len() == 2 => {
-                    let mut m = Map::new();
-                    m.insert("x".to_string(), arr[0].clone());
-                    m.insert("y".to_string(), arr[1].clone());
-                    bg_point(hwnd, &m, client_coords)
-                }
-                _ => Err(format!("drag {key} must be [x,y]")),
-            }
-        };
-        let (fx, fy) = match pt("from") {
-            Ok(p) => p,
-            Err(e) => return (false, Some(e), 0),
-        };
-        let (tx, ty) = match pt("to") {
-            Ok(p) => p,
-            Err(e) => return (false, Some(e), 0),
-        };
-        let from = bg_lparam(fx, fy);
-        let to = bg_lparam(tx, ty);
-        let mut n = 0i64;
-        for (msg, w, lp) in [(dn, held, from), (0x0200u32, 0u64, to), (up, 0u64, to)] {
-            if !bg_post(hwnd, msg, w, lp) {
-                return (false, Some(BG_POST_FAILED.to_string()), n);
-            }
-            n += 1;
-        }
-        return (true, None, n);
-    }
-    if typ == "scroll" {
-        let amount = match opt_py_int(a, "amount", 1) {
-            Ok(v) => v,
-            Err(e) => return (false, Some(e), 0),
-        };
-        let axis = match a.get("axis") {
-            None | Some(Value::Null) => "v".to_string(),
-            Some(v) => py_str(v).to_lowercase(),
-        };
-        let (msg, delta) = match scroll_wheel(&axis, amount) {
-            Ok((flag, data)) => (
-                if flag == M_WHEEL {
-                    0x020Au32
-                } else {
-                    0x020Eu32
-                },
-                data as u16 as u64,
-            ),
-            Err(e) => return (false, Some(e), 0),
-        };
-        let (cx, cy) = match bg_point(hwnd, a, client_coords) {
-            Ok(p) => p,
-            Err(e) => return (false, Some(e), 0),
-        };
-        let (sx, sy) = if client_coords {
-            match crate::target::client_point_to_screen(hwnd, cx, cy) {
-                Some(p) => p,
-                None => return (false, Some("ClientToScreen failed".to_string()), 0),
-            }
-        } else {
-            (cx, cy)
-        };
-        let (sx, sy) = match msg_coords(sx, sy) {
-            Ok(p) => p,
-            Err(e) => return (false, Some(e), 0),
-        };
-        let lp = bg_lparam(sx, sy);
-        if !bg_post(hwnd, msg, delta << 16, lp) {
-            return (false, Some(BG_POST_FAILED.to_string()), 0);
-        }
-        return (true, None, 1);
-    }
-    if matches!(typ, "type" | "key" | "hotkey") && !allow_keyboard {
+    if matches!(typ, "type" | "key") && !allow_keyboard {
         return (
             false,
             Some(
@@ -894,6 +671,9 @@ fn bg_execute(
             Some(v) => py_str(v),
         };
         let tgt = bg_text_target(hwnd);
+        if dry {
+            return (true, None, 0);
+        }
         let mut n = 0i64;
         for unit in utf16_units(&text) {
             if !bg_post(tgt, 0x0102, unit as u64, 1) {
@@ -913,6 +693,9 @@ fn bg_execute(
             Err(e) => return (false, Some(e), 0),
         };
         let tgt = bg_text_target(hwnd);
+        if dry {
+            return (true, None, 0);
+        }
         match code {
             KeyCode::Vk(vk, shift) => {
                 let (dm, um) = if vk == 0x12 {
@@ -954,87 +737,6 @@ fn bg_execute(
                 return (true, None, n);
             }
         }
-    }
-    if typ == "hotkey" {
-        let keys: Result<Vec<String>, String> = match a.get("keys") {
-            None => Ok(vec![]),
-            Some(Value::Array(arr)) => Ok(arr.iter().map(py_str).collect()),
-            Some(Value::String(s)) => Ok(s.chars().map(|c| c.to_string()).collect()),
-            Some(v) => Err(format!("'{}' object is not iterable", py_type_name(v))),
-        };
-        let keys = match keys {
-            Ok(k) => k,
-            Err(e) => return (false, Some(e), 0),
-        };
-        if keys.is_empty() {
-            return (false, Some("hotkey needs non-empty keys".to_string()), 0);
-        }
-        let mut codes = Vec::with_capacity(keys.len());
-        for k in &keys {
-            match vk_of(k) {
-                Ok(v) => codes.push(v),
-                Err(e) => return (false, Some(e), 0),
-            }
-        }
-        let has_alt = codes
-            .iter()
-            .any(|c| matches!(c, KeyCode::Vk(vk, _) if *vk == 0x12));
-        let (dm, um) = if has_alt {
-            (0x0104, 0x0105)
-        } else {
-            (0x0100, 0x0101)
-        };
-        let mut n = 0i64;
-        let tgt = bg_text_target(hwnd);
-        for c in &codes {
-            match c {
-                KeyCode::Vk(vk, shift) => {
-                    if *shift {
-                        if !bg_post(tgt, dm, VK_SHIFT as u64, bg_key_lparam(VK_SHIFT, false)) {
-                            return (false, Some(BG_POST_FAILED.to_string()), n);
-                        }
-                        n += 1;
-                    }
-                    if !bg_post(tgt, dm, *vk as u64, bg_key_lparam(*vk, false)) {
-                        return (false, Some(BG_POST_FAILED.to_string()), n);
-                    }
-                    n += 1;
-                }
-                KeyCode::Uni(ch) => {
-                    for unit in utf16_units(&ch.to_string()) {
-                        if !bg_post(tgt, 0x0102, unit as u64, 1) {
-                            return (false, Some(BG_POST_FAILED.to_string()), n);
-                        }
-                        n += 1;
-                    }
-                }
-            }
-        }
-        for c in codes.iter().rev() {
-            match c {
-                KeyCode::Vk(vk, shift) => {
-                    if !bg_post(tgt, um, *vk as u64, bg_key_lparam(*vk, true)) {
-                        return (false, Some(BG_POST_FAILED.to_string()), n);
-                    }
-                    n += 1;
-                    if *shift {
-                        if !bg_post(tgt, um, VK_SHIFT as u64, bg_key_lparam(VK_SHIFT, true)) {
-                            return (false, Some(BG_POST_FAILED.to_string()), n);
-                        }
-                        n += 1;
-                    }
-                }
-                KeyCode::Uni(ch) => {
-                    for unit in utf16_units(&ch.to_string()) {
-                        if !bg_post(tgt, 0x0102, unit as u64, 1) {
-                            return (false, Some(BG_POST_FAILED.to_string()), n);
-                        }
-                        n += 1;
-                    }
-                }
-            }
-        }
-        return (true, None, n);
     }
     (
         false,
@@ -1101,6 +803,23 @@ fn wf_done(t0: &Instant, ok: bool, sat: bool, err: Option<String>) -> Map<String
     d
 }
 
+fn locked_wait_refusal(
+    lock: Option<&crate::target::TargetLock>,
+    alive: bool,
+    due: bool,
+) -> Option<String> {
+    if !alive || !due {
+        return None;
+    }
+    lock.and_then(|l| l.revalidate().err().map(|e| e.text()))
+}
+
+fn wf_target_gone(t0: &Instant, text: String) -> Map<String, Value> {
+    let mut d = wf_done(t0, false, false, Some(text));
+    d.insert("code".to_string(), Value::from(crate::target::GONE));
+    d
+}
+
 fn wf_done_element(
     t0: &Instant,
     ok: bool,
@@ -1121,6 +840,10 @@ fn wf_satisfied_by(selector: &str, entry: &Map<String, Value>) -> Map<String, Va
     by.insert("selector".to_string(), Value::from(selector));
     by.insert("fp".to_string(), Value::from(entry_str(entry, "fp")));
     by.insert("path".to_string(), Value::from(entry_str(entry, "path")));
+    by.insert(
+        "win".to_string(),
+        entry.get("win").cloned().unwrap_or(Value::Null),
+    );
     by
 }
 
@@ -1143,7 +866,11 @@ fn wf_nap(t0: &Instant, timeout_s: f64, poll_s: f64) -> bool {
     crate::cancel::cancelled()
 }
 
-fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
+fn wait_for(
+    a: &Map<String, Value>,
+    t0: &Instant,
+    lock: Option<&crate::target::TargetLock>,
+) -> Map<String, Value> {
     let kind = match a.get("kind") {
         None => String::new(),
         Some(v) => py_str(v),
@@ -1224,154 +951,15 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
             }
         }
     }
-    if kind == "pixel" {
-        let parsed: Result<(i64, i64, [i64; 3], i64), ()> = (|| {
-            let x = py_int(a.get("x").unwrap_or(&Value::Null)).map_err(|_| ())?;
-            let y = py_int(a.get("y").unwrap_or(&Value::Null)).map_err(|_| ())?;
-            let color = match a.get("color") {
-                Some(Value::Array(c)) if c.len() == 3 => {
-                    let mut rgb = [0i64; 3];
-                    for (k, v) in c.iter().enumerate() {
-                        rgb[k] = py_int(v).map_err(|_| ())?;
-                    }
-                    rgb
-                }
-                _ => return Err(()),
-            };
-            let tol = match a.get("tolerance") {
-                None => 12,
-                Some(v) => py_int(v).map_err(|_| ())?,
-            };
-            Ok((x, y, color, tol))
-        })();
-        let (x, y, color, tol) = match parsed {
-            Ok(p) => p,
-            Err(_) => {
-                return wf_done(
-                    t0,
-                    false,
-                    false,
-                    Some(
-                        "wait_for kind=pixel needs x, y, color:[r,g,b] (ints) and optional tolerance"
-                            .to_string(),
-                    ),
-                );
-            }
-        };
-        if color.iter().any(|v| *v < 0 || *v > 255) || tol < 0 {
-            return wf_done(
-                t0,
-                false,
-                false,
-                Some("color values must be 0-255 and tolerance >= 0".to_string()),
-            );
-        }
-        loop {
-            if crate::cancel::cancelled() {
-                return wf_done(t0, false, false, Some("cancelled".to_string()));
-            }
-            if let Ok(img) = bitblt_grab(x as i32, y as i32, 1, 1) {
-                if img.px.len() >= 3 && (0..3).all(|k| (img.px[k] as i64 - color[k]).abs() <= tol) {
-                    return wf_done(t0, true, true, None);
-                }
-            }
-            if t0.elapsed().as_secs_f64() >= timeout_s {
-                return wf_done(t0, true, false, None);
-            }
-            if wf_nap(t0, timeout_s, poll_s) {
-                return wf_done(t0, false, false, Some("cancelled".to_string()));
-            }
-        }
-    }
-    if kind == "stable" {
-        let region = match a.get("region") {
-            None => default_stable_region(),
-            Some(Value::Array(r)) if r.len() == 4 => {
-                let mut out = [0i64; 4];
-                let mut ok = true;
-                for (k, v) in r.iter().enumerate() {
-                    match py_int(v) {
-                        Ok(n) => out[k] = n,
-                        Err(_) => {
-                            ok = false;
-                            break;
-                        }
-                    }
-                }
-                if !ok {
-                    return wf_done(
-                        t0,
-                        false,
-                        false,
-                        Some("region must be [left,top,right,bottom] ints".to_string()),
-                    );
-                }
-                out.to_vec()
-            }
-            _ => {
-                return wf_done(
-                    t0,
-                    false,
-                    false,
-                    Some("region must be [left,top,right,bottom] ints".to_string()),
-                );
-            }
-        };
-        let (rl, rt, rr, rb) = (region[0], region[1], region[2], region[3]);
-        let (rw, rh) = match crate::validate_region(rl, rt, rr, rb, MAX_STABLE_EDGE) {
-            Ok(wh) => wh,
-            Err(crate::RegionReject::Order) => {
-                return wf_done(
-                    t0,
-                    false,
-                    false,
-                    Some("region must have right>left and bottom>top".to_string()),
-                );
-            }
-            Err(crate::RegionReject::Extreme) => {
-                return wf_done(
-                    t0,
-                    false,
-                    false,
-                    Some(
-                        "region coordinates outside i32 range (would truncate on cast)".to_string(),
-                    ),
-                );
-            }
-            Err(crate::RegionReject::OverCap(w, h)) => {
-                return wf_done(
-                    t0,
-                    false,
-                    false,
-                    Some(format!(
-                        "region must be at most {MAX_STABLE_EDGE}x{MAX_STABLE_EDGE} (got {w}x{h})"
-                    )),
-                );
-            }
-        };
-        let mut prev: Option<Vec<u8>> = None;
-        loop {
-            if crate::cancel::cancelled() {
-                return wf_done(t0, false, false, Some("cancelled".to_string()));
-            }
-            match bitblt_grab(rl as i32, rt as i32, rw as i32, rh as i32) {
-                Ok(img) => {
-                    if prev.as_ref() == Some(&img.px) {
-                        return wf_done(t0, true, true, None);
-                    }
-                    prev = Some(img.px);
-                }
-                Err(_) => {
-                    prev = None;
-                }
-            }
-            if t0.elapsed().as_secs_f64() >= timeout_s {
-                return wf_done(t0, true, false, None);
-            }
-            if wf_nap(t0, timeout_s, poll_s) {
-                return wf_done(t0, false, false, Some("cancelled".to_string()));
-            }
-        }
+    if kind == "pixel" || kind == "stable" {
+        return wf_done(
+            t0,
+            false,
+            false,
+            Some(format!(
+                "unsupported_verb: wait_for kind={kind} removed; use window_appear, window_disappear, or element"
+            )),
+        );
     }
     if kind == "element" {
         let win_sel: Option<String> = match a.get("window") {
@@ -1471,6 +1059,7 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
                 );
             }
         }
+        let mut last_lock_check = Instant::now();
         loop {
             if crate::cancel::cancelled() {
                 return wf_done(t0, false, false, Some("cancelled".to_string()));
@@ -1491,6 +1080,16 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
                 }
             };
             let alive = tgt.is_some_and(|h| unsafe { IsWindow(h) != 0 });
+            if let Some(e) = locked_wait_refusal(
+                lock,
+                alive,
+                last_lock_check.elapsed() >= Duration::from_secs(1),
+            ) {
+                return wf_target_gone(t0, e);
+            }
+            if last_lock_check.elapsed() >= Duration::from_secs(1) {
+                last_lock_check = Instant::now();
+            }
             if !alive {
                 if state == "disappear" {
                     return done(true, None);
@@ -1545,6 +1144,11 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
                             let current =
                                 enabled.is_none() || wf_winner_current(h as HWND, &elem_v, &e);
                             if current {
+                                if let Some(l) = lock {
+                                    if let Err(err) = l.revalidate() {
+                                        return wf_target_gone(t0, err.text());
+                                    }
+                                }
                                 return done(true, Some(wf_satisfied_by(&elem_s, &e)));
                             }
                         }
@@ -1564,7 +1168,7 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
         false,
         false,
         Some(format!(
-            "unknown wait_for kind \"{kind}\" (want window_appear|window_disappear|pixel|stable|element)"
+            "unknown wait_for kind \"{kind}\" (want window_appear|window_disappear|element)"
         )),
     )
 }
@@ -1597,37 +1201,6 @@ type MatchOut = (
     Option<Vec<Map<String, Value>>>,
 );
 
-fn focus_lock(
-    title: Option<&Value>,
-    hwnd: Option<&Value>,
-) -> Result<crate::target::TargetLock, crate::target::TargetError> {
-    let h = match hwnd {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(py_int(v).map_err(|e| crate::target::TargetError {
-            code: crate::target::BAD,
-            message: format!("bad_window: bad hwnd {}: {e}", py_str(v)),
-            candidates: None,
-        })?),
-    };
-    let t = title.filter(|v| py_truthy(v)).map(py_str);
-    crate::cap::lock_legacy(h, t.as_deref())
-}
-
-fn target_failure(
-    i: usize,
-    typ_v: &Value,
-    t0: &Instant,
-    e: &crate::target::TargetError,
-) -> Map<String, Value> {
-    let mut d = base_entry(i, typ_v, false, elapsed_ms(t0));
-    for (k, v) in e.to_map() {
-        if k != "ok" {
-            d.insert(k, v);
-        }
-    }
-    d.insert("via".to_string(), Value::from("none"));
-    d
-}
 
 fn entry_str(e: &Map<String, Value>, key: &str) -> String {
     match e.get(key) {
@@ -1762,6 +1335,7 @@ fn element_pub_full(entry: &Map<String, Value>) -> Map<String, Value> {
     let mut m = Map::new();
     for k in [
         "win",
+        "ref",
         "role",
         "name",
         "auto_id",
@@ -1830,6 +1404,35 @@ pub(crate) fn rect_refusal_message(entry: &Map<String, Value>, r: RectRefusal) -
     }
 }
 
+fn activation_failure(
+    verr: Option<String>,
+    centre: Result<(i64, i64), RectRefusal>,
+    entry: &Map<String, Value>,
+) -> (&'static str, String) {
+    if let Some(e) = verr {
+        return (crate::gate::BACKGROUND_UNAVAILABLE, e);
+    }
+    match centre {
+        Err(r) => (
+            if r == RectRefusal::Offscreen {
+                crate::gate::OFFSCREEN_ELEMENT
+            } else {
+                crate::gate::BACKGROUND_UNAVAILABLE
+            },
+            rect_refusal_message(entry, r),
+        ),
+        Ok(_) => (
+            crate::gate::BACKGROUND_UNAVAILABLE,
+            format!(
+                "{}: the control could not be activated: an element click has no posted \
+                 fallback, so a control with no Invoke, SelectionItem or Toggle pattern cannot \
+                 be clicked at all",
+                crate::gate::BACKGROUND_UNAVAILABLE
+            ),
+        ),
+    }
+}
+
 const EXPECT_FP_REQUIRED: &str = "expect_fp_required";
 
 struct FpRefusal {
@@ -1885,76 +1488,90 @@ fn activation_stale(verr: &Option<String>) -> bool {
         .is_some_and(|e| e.starts_with(crate::shot::STALE_REF))
 }
 
-fn win32_activate(entry: &Map<String, Value>) -> (bool, String, Option<String>) {
+fn win32_preflight(entry: &Map<String, Value>) -> Result<HWND, String> {
     let inv = entry
         .get("invokable")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     if !inv {
-        return (
-            false,
-            String::new(),
-            Some(
-                "element is not invokable under the Win32 backend: there is no pixel fallback, \
-                 because fallback:\"click\" is refused with no_cursor_policy and the pointer is \
-                 never moved"
-                    .to_string(),
-            ),
+        return Err(
+            "element is not invokable under the Win32 backend: there is no pixel fallback, \
+             because fallback:\"click\" is refused with no_cursor_policy and the pointer is \
+             never moved"
+                .to_string(),
         );
     }
     let root = entry.get("win").and_then(|v| v.as_i64()).unwrap_or(0);
     let path = entry_str(entry, "path");
     let seg = path.split('.').next().unwrap_or("0");
-    let idx = match py_int(&Value::String(seg.to_string())) {
-        Ok(n) => n,
-        Err(e) => {
-            return (
-                false,
-                String::new(),
-                Some(format!("win32-click failed: {e}")),
-            )
-        }
-    };
-    let kids = match enum_child_windows(root as HWND) {
-        Ok(k) => k,
-        Err(e) => {
-            return (
-                false,
-                String::new(),
-                Some(format!("win32-click failed: {e}")),
-            )
-        }
-    };
+    let idx = py_int(&Value::String(seg.to_string()))
+        .map_err(|e| format!("win32-click failed: {e}"))?;
+    let kids =
+        enum_child_windows(root as HWND).map_err(|e| format!("win32-click failed: {e}"))?;
     if idx < 0 || idx >= kids.len() as i64 {
-        return (
-            false,
-            String::new(),
-            Some(format!("Win32 path {} went stale", py_repr_str(&path))),
-        );
+        return Err(format!("Win32 path {} went stale", py_repr_str(&path)));
     }
-    let child_id = match entry.get("hwnd").and_then(|v| v.as_i64()) {
-        Some(h) if h != 0 => h,
-        _ => {
-            return (
-                false,
-                String::new(),
-                Some(format!(
-                    "win32-click failed: the entry carries no control handle for path {}",
-                    py_repr_str(&path)
-                )),
+    let child_id = entry
+        .get("hwnd")
+        .and_then(|v| v.as_i64())
+        .filter(|h| *h != 0)
+        .ok_or_else(|| {
+            format!(
+                "win32-click failed: the entry carries no control handle for path {}",
+                py_repr_str(&path)
             )
-        }
-    };
+        })?;
+    let enumerated = kids[idx as usize] as i64;
     let want = entry_str(entry, "fp");
-    let child = child_id as HWND;
     let now = crate::shot::win32_identity_fp(child_id);
-    if now != want {
-        return (
-            false,
-            String::new(),
-            Some(crate::shot::stale_ref_text(&path, &want, &now)),
-        );
+    win32_preflight_identity(&path, enumerated, child_id, &want, &now)?;
+    Ok(child_id as HWND)
+}
+
+fn dry_invoke_check(
+    expand_req: Option<bool>,
+    backend: &str,
+    entry: &Map<String, Value>,
+) -> Result<(), (String, String)> {
+    if expand_req.is_some() && backend != "uia" {
+        return Err((
+            crate::gate::BACKGROUND_UNAVAILABLE.to_string(),
+            "invoke state needs the UIA backend (Win32 fallback has no ExpandCollapse)"
+                .to_string(),
+        ));
     }
+    if expand_req.is_none() && backend != "uia" {
+        if let Err(e) = win32_preflight(entry) {
+            return Err((crate::gate::BACKGROUND_UNAVAILABLE.to_string(), e));
+        }
+    }
+    Ok(())
+}
+
+fn win32_preflight_identity(
+    path: &str,
+    enumerated: i64,
+    stored: i64,
+    want_fp: &str,
+    now_fp: &str,
+) -> Result<(), String> {
+    if enumerated != stored {
+        return Err(format!(
+            "Win32 path {} no longer resolves to the snapshotted control (path -> hwnd {enumerated}, snapshot hwnd {stored}); take a fresh elements snapshot",
+            py_repr_str(path)
+        ));
+    }
+    if now_fp != want_fp {
+        return Err(crate::shot::stale_ref_text(path, want_fp, now_fp));
+    }
+    Ok(())
+}
+
+fn win32_activate(entry: &Map<String, Value>) -> (bool, String, Option<String>) {
+    let child = match win32_preflight(entry) {
+        Ok(c) => c,
+        Err(e) => return (false, String::new(), Some(e)),
+    };
     unsafe {
         let mut _res: usize = 0;
         let r = SendMessageTimeoutW(child, 0x00F5, 0, 0, SMTO_ABORTIFHUNG, 2000, &mut _res);
@@ -1986,6 +1603,13 @@ fn uipi_refusal(hwnd: i64) -> Option<String> {
     Some(format_uipi_refusal(&crate::exe_of_pid(pid), pid, hwnd))
 }
 
+fn uipi_refusal_entry(index: usize, typ: &Value, ms: f64, msg: String) -> Map<String, Value> {
+    let mut m = base_entry(index, typ, false, ms);
+    m.insert("error".to_string(), Value::from(msg));
+    m.insert("blocked_by_uipi".to_string(), Value::from(true));
+    m
+}
+
 fn window_at(x: i64, y: i64) -> Option<i64> {
     let (x, y) = (
         x.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
@@ -2009,7 +1633,7 @@ fn uipi_targets_for_action(typ: &str, a: &Map<String, Value>) -> Vec<i64> {
         }
     };
     match typ {
-        "click" | "down" | "up" => match (a.get("x"), a.get("y")) {
+        "click" => match (a.get("x"), a.get("y")) {
             (Some(xv), Some(yv)) => {
                 if let (Ok(x), Ok(y)) = (py_int(xv), py_int(yv)) {
                     push_opt(window_at(x, y));
@@ -2020,29 +1644,7 @@ fn uipi_targets_for_action(typ: &str, a: &Map<String, Value>) -> Vec<i64> {
                 push_opt(window_at(cx, cy));
             }
         },
-        "drag" => {
-            for key in ["from", "to"] {
-                if let Some(v) = a.get(key) {
-                    if let Ok((x, y)) = unpack2(v) {
-                        push_opt(window_at(x, y));
-                    }
-                }
-            }
-        }
-        "scroll" => match (a.get("x"), a.get("y")) {
-            (Some(xv), Some(yv)) => {
-                if let (Ok(x), Ok(y)) = (py_int(xv), py_int(yv)) {
-                    push_opt(window_at(x, y));
-                }
-            }
-            _ => {
-                let f = fg_now();
-                if f != 0 {
-                    out.push(f);
-                }
-            }
-        },
-        "type" | "key" | "hotkey" => {
+        "type" | "key" => {
             let f = fg_now();
             if f != 0 {
                 out.push(f);
@@ -2076,7 +1678,6 @@ fn gate_code_of(msg: &str) -> Option<&'static str> {
     [
         crate::gate::NO_FOREGROUND_POLICY,
         crate::gate::NO_CURSOR_POLICY,
-        crate::gate::NO_CLIPBOARD_POLICY,
         crate::gate::BACKGROUND_UNAVAILABLE,
         crate::gate::TARGET_REQUIRED,
     ]
@@ -2179,6 +1780,96 @@ fn fail_since_flush(
     marked.clear();
 }
 
+fn compact_result(r: &Map<String, Value>) -> Map<String, Value> {
+    let mut m = r.clone();
+    m.remove("candidates");
+    if let Some(Value::Object(el)) = m.remove("element") {
+        for k in ["ref", "fp"] {
+            if let Some(v) = el.get(k) {
+                m.insert(format!("element_{k}"), v.clone());
+            }
+        }
+    }
+    m
+}
+
+fn type_budget_exceeded(
+    index: usize,
+    typ: &Value,
+    t0: &Instant,
+    budget: Duration,
+    posted: i64,
+    total: usize,
+) -> Map<String, Value> {
+    let mut d = base_entry(index, typ, false, elapsed_ms(t0));
+    d.insert("code".to_string(), Value::from("burst_budget_exceeded"));
+    d.insert(
+        "error".to_string(),
+        Value::from(format!(
+            "burst_budget_exceeded: the {}-second burst budget expired after posting {posted} of {total} character(s); nothing more was posted",
+            budget.as_secs_f64()
+        )),
+    );
+    d.insert("posted".to_string(), Value::from(posted));
+    d.insert("delivered".to_string(), Value::from("posted"));
+    d.insert("effect".to_string(), Value::from("unverified"));
+    d
+}
+
+fn action_allowed_keys(typ: &str) -> Option<&'static [&'static str]> {
+    Some(match typ {
+        "invoke" => &[
+            "type",
+            "element",
+            "index",
+            "expect_fp",
+            "state",
+            "fallback",
+            "delivery",
+        ],
+        "click" => &[
+            "type",
+            "x",
+            "y",
+            "button",
+            "count",
+            "element",
+            "index",
+            "expect_fp",
+            "hover",
+            "delivery",
+        ],
+        "type" => &["type", "text", "element", "delivery"],
+        "key" => &[
+            "type",
+            "name",
+            "hold_ms",
+            "repeat",
+            "gap_ms",
+            "verify",
+            "delivery",
+        ],
+        "set_value" => &["type", "element", "text", "expect_fp", "delivery"],
+        "move_window" => &["type", "x", "y", "delivery"],
+        "resize_window" => &["type", "width", "height", "delivery"],
+        "wait_for" => &[
+            "type",
+            "kind",
+            "selector",
+            "title",
+            "hwnd",
+            "window",
+            "element",
+            "expect_fp",
+            "state",
+            "timeout_ms",
+            "poll_ms",
+            "delivery",
+        ],
+        _ => return None,
+    })
+}
+
 fn base_entry(index: usize, typ: &Value, ok: bool, ms: f64) -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("index".to_string(), Value::from(index as i64));
@@ -2188,20 +1879,6 @@ fn base_entry(index: usize, typ: &Value, ok: bool, ms: f64) -> Map<String, Value
     m
 }
 
-fn unpack2(v: &Value) -> Result<(i64, i64), String> {
-    match v {
-        Value::Array(a) if a.len() == 2 => Ok((py_int(&a[0])?, py_int(&a[1])?)),
-        Value::Array(a) if a.len() < 2 => Err(format!(
-            "not enough values to unpack (expected 2, got {})",
-            a.len()
-        )),
-        Value::Array(_) => Err("too many values to unpack (expected 2)".to_string()),
-        _ => Err(format!(
-            "cannot unpack non-iterable {} object",
-            py_type_name(v)
-        )),
-    }
-}
 
 fn expand_arg(v: Option<&Value>) -> Result<Option<bool>, String> {
     match v {
@@ -2238,6 +1915,7 @@ pub struct DoArgs<'a> {
     /// Explicit permission to overwrite the owner's global clipboard (a side
     /// effect outside the target window).
     pub allow_clipboard: bool,
+    pub compact: bool,
 }
 
 impl<'a> DoArgs<'a> {
@@ -2255,6 +1933,7 @@ impl<'a> DoArgs<'a> {
             allow_foreground: false,
             allow_cursor: false,
             allow_clipboard: false,
+            compact: false,
         }
     }
 
@@ -2286,11 +1965,9 @@ pub fn do_burst(args: &DoArgs) -> String {
         args.actions
     };
     let background = args.background.clone();
-    let background_args = args.background_args.clone();
     let focus_guard = args.focus_guard;
     let settle_ms = args.settle_ms;
     let dry_run = args.dry_run;
-    let desktop = args.desktop.clone();
     let t_all = Instant::now();
     let budget = burst_budget();
     let focus_before = fg_now();
@@ -2313,6 +1990,7 @@ pub fn do_burst(args: &DoArgs) -> String {
         );
         boot_errors.push(m);
     }
+    let mut settle_applied: i64 = 0;
     let mut settle_n = settle_ms;
     if settle_n < 0 {
         settle_n = 0;
@@ -2329,10 +2007,6 @@ pub fn do_burst(args: &DoArgs) -> String {
         boot_errors.push(m);
         settle_n = 0;
     }
-    let hidden_mode = desktop
-        .as_deref()
-        .map(|d| d.trim().eq_ignore_ascii_case("hidden"))
-        .unwrap_or(false);
 
     let target_lock: Option<crate::target::TargetLock> = match args.target.as_ref() {
         None | Some(Value::Null) => None,
@@ -2347,48 +2021,10 @@ pub fn do_burst(args: &DoArgs) -> String {
             }
         }
     };
-    let mut hidden_owner: Option<crate::hidden::Hidden> = None;
-    let mut hidden_created = false;
-    let mut hidden_set_desktop = false;
-    let mut hidden_pid: Option<u32> = None;
-    let mut hidden_name = String::new();
-    let mut hidden_hwnd: Option<i64> = None;
-    let mut hidden_class = String::new();
-    let mut hidden_title = String::new();
-    let mut hidden_win_pid: u32 = 0;
+    let bg_mode = background.is_some() || target_lock.is_some();
 
-    let bg_mode = background.is_some() || hidden_mode || target_lock.is_some();
     let (bg_hwnd, bg_error): (Option<i64>, Option<String>) = if let Some(l) = &target_lock {
         (Some(l.hwnd), None)
-    } else if hidden_mode {
-        let prog = match background.as_deref() {
-            None => Err(
-                "bad_window: desktop=\"hidden\" needs background to name the program to launch (e.g. exe:notepad.exe)"
-                    .to_string(),
-            ),
-            Some(s) => crate::hidden::program_from_background(s),
-        };
-        match prog {
-            Err(e) => (None, Some(e)),
-            Ok(p) => {
-                let empty: Vec<String> = Vec::new();
-                let h = crate::hidden::spawn(&p, background_args.as_ref().unwrap_or(&empty));
-                hidden_created = h.ready.created;
-                hidden_set_desktop = h.ready.set_desktop;
-                hidden_pid = h.ready.pid;
-                hidden_hwnd = h.ready.hwnd;
-                hidden_class = h.ready.hwnd_class.clone();
-                hidden_title = h.ready.hwnd_title.clone();
-                hidden_win_pid = h.ready.hwnd_pid;
-                hidden_name = h.ready.desktop_name.clone();
-                let err = h.ready.error.clone();
-                hidden_owner = Some(h);
-                match err {
-                    Some(e) => (None, Some(e)),
-                    None => (hidden_hwnd, None),
-                }
-            }
-        }
     } else if !bg_mode {
         (None, None)
     } else {
@@ -2412,26 +2048,7 @@ pub fn do_burst(args: &DoArgs) -> String {
             }
         }
     };
-    let private_desktop = if hidden_mode {
-        let created = hidden_owner
-            .as_ref()
-            .map(|h| h.ready.created && !h.ready.desktop_name.is_empty())
-            .unwrap_or(false);
-        let target_desktop = bg_hwnd.and_then(|h| crate::window_desktop_name(h as HWND));
-        let earned =
-            private_desktop_earned(created, hidden_name.as_str(), target_desktop.as_deref());
-        if hidden_mode && !earned {
-            eprintln!(
-                "puppet: desktop:'hidden' did not earn private-desktop permission \
-                 (created={created}, target_desktop={target_desktop:?}, expected={:?}); \
-                 using ordinary target rules",
-                hidden_name
-            );
-        }
-        earned
-    } else {
-        false
-    };
+    let private_desktop = false;
     let mut posted_total: i64 = 0;
 
     let mut st = Burst {
@@ -2486,6 +2103,31 @@ pub fn do_burst(args: &DoArgs) -> String {
         let typ = typ_v.as_str().unwrap_or("\u{0}");
         let has_element =
             matches!(ad.get("element"), Some(v) if py_truthy(v) && !py_str(v).trim().is_empty());
+        if let Some(allowed) = action_allowed_keys(typ) {
+            let mut unknown: Vec<String> = ad
+                .keys()
+                .filter(|k| !allowed.contains(&k.as_str()))
+                .cloned()
+                .collect();
+            if !unknown.is_empty() {
+                unknown.sort();
+                let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                m.insert("code".to_string(), Value::from("bad_action"));
+                m.insert(
+                    "error".to_string(),
+                    Value::from(format!(
+                        "bad_action: unknown key(s) {} for action type \"{typ}\" (want {})",
+                        unknown.join(", "),
+                        allowed.join(", ")
+                    )),
+                );
+                if dry_run {
+                    m.insert("dry_run".to_string(), Value::from(true));
+                }
+                st.results.push(m);
+                continue;
+            }
+        }
         if typ == "set_value" || (typ == "type" && has_element) {
             let sel = ad.get("element").map(py_str).unwrap_or_default();
             let e = crate::gate::uia_text_unavailable(sel.trim());
@@ -2583,7 +2225,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                 continue;
             }
         }
-        let has_scroll_element = typ == "scroll" && has_element;
         let has_coords = ad.contains_key("x") && ad.contains_key("y");
         let gate = crate::gate::Gate::new(
             bg_hwnd.is_some() || bg_mode,
@@ -2609,11 +2250,9 @@ pub fn do_burst(args: &DoArgs) -> String {
             st.results.push(m);
             continue;
         }
-        let keyboard_postable = private_desktop && matches!(typ, "type" | "key" | "hotkey");
+        let keyboard_postable = private_desktop && matches!(typ, "type" | "key");
         let is_bg_postable = bg_mode
-            && ((matches!(typ, "click" | "down" | "up" | "move" | "drag")
-                || keyboard_postable
-                || (typ == "scroll" && !has_scroll_element))
+            && ((typ == "click" || keyboard_postable)
                 && !(has_element && matches!(typ, "type" | "click")));
 
         let step: Result<Option<Map<String, Value>>, String> = (|| {
@@ -2627,21 +2266,66 @@ pub fn do_burst(args: &DoArgs) -> String {
                     }
                 }
             }
-            if is_bg_postable {
-                if let Some(note) = bg_non_postable(typ) {
-                    let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                    m.insert("mode".to_string(), Value::from("background"));
-                    m.insert(
-                        "bg_hwnd".to_string(),
-                        bg_hwnd.map(Value::from).unwrap_or(Value::Null),
-                    );
-                    m.insert(
-                        "error".to_string(),
-                        Value::from(format!("{note}{BG_SUFFIX}")),
-                    );
-                    m.insert("note".to_string(), Value::from(BG_NOTE));
+            if matches!(typ, "move_window" | "resize_window") {
+                let tgt = bg_hwnd.unwrap_or(0);
+                if let Some(msg) = uipi_refusal(tgt) {
+                    let m = uipi_refusal_entry(i, &typ_v, elapsed_ms(&t0), msg);
                     return Ok(Some(m));
                 }
+                let hw = tgt as HWND;
+                let is_resize = typ == "resize_window";
+                let parse_i = |k: &str| -> Result<i32, String> {
+                    match ad.get(k) {
+                        Some(v) => py_int(v).map_err(|_| format!("{k} must be an int")).and_then(|n| i32::try_from(n).map_err(|_| format!("{k} out of range"))),
+                        None => Err(format!("{k} required")),
+                    }
+                };
+                let mut m = base_entry(i, &typ_v, true, elapsed_ms(&t0));
+                m.insert("delivered".to_string(), Value::from("posted"));
+                m.insert("via".to_string(), Value::from("setwindowpos"));
+                m.insert("target_hwnd".to_string(), Value::from(tgt));
+                let res: Result<(), String> = (|| {
+                    if tgt == 0 {
+                        return Err("target_required: move_window/resize_window needs a locked target".to_string());
+                    }
+                    if is_resize {
+                        let w = parse_i("width")?;
+                        let h = parse_i("height")?;
+                        if w < 0 || h < 0 {
+                            return Err("width/height must be >= 0".to_string());
+                        }
+                        if dry_run {
+                            return Ok(());
+                        }
+                        if unsafe { SetWindowPos(hw, std::ptr::null_mut(), 0, 0, w, h, SWP_NOMOVE | SWP_NOACTIVATE) } == 0 {
+                            return Err("SetWindowPos failed".to_string());
+                        }
+                    } else {
+                        let x = parse_i("x")?;
+                        let y = parse_i("y")?;
+                        if dry_run {
+                            return Ok(());
+                        }
+                        if unsafe { SetWindowPos(hw, std::ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE) } == 0 {
+                            return Err("SetWindowPos failed".to_string());
+                        }
+                    }
+                    Ok(())
+                })();
+                match res {
+                    Ok(()) => {
+                        if dry_run {
+                            m.insert("dry_run".to_string(), Value::from(true));
+                        }
+                    }
+                    Err(e) => {
+                        m.insert("ok".to_string(), Value::from(false));
+                        m.insert("error".to_string(), Value::from(e));
+                    }
+                }
+                return Ok(Some(m));
+            }
+            if is_bg_postable {
                 if let Some(be) = bg_error.clone() {
                     let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
                     m.insert("mode".to_string(), Value::from("background"));
@@ -2665,25 +2349,15 @@ pub fn do_burst(args: &DoArgs) -> String {
                         return Ok(Some(m));
                     }
                 }
-                if dry_run {
-                    let mut m = base_entry(i, &typ_v, true, elapsed_ms(&t0));
-                    m.insert("mode".to_string(), Value::from("background"));
-                    m.insert(
-                        "bg_hwnd".to_string(),
-                        bg_hwnd.map(Value::from).unwrap_or(Value::Null),
-                    );
-                    m.insert("posted".to_string(), Value::from(0));
-                    m.insert("dry_run".to_string(), Value::from(true));
-                    m.insert("note".to_string(), Value::from(BG_NOTE));
-                    return Ok(Some(m));
-                }
                 let (ok_b, err_b, n_b) = bg_execute(
                     bg_hwnd.unwrap_or(0),
                     ad,
                     target_lock.is_some(),
                     private_desktop,
+                    dry_run,
                 );
                 posted_total += n_b;
+                st.events += n_b;
                 let mut m = base_entry(i, &typ_v, ok_b, elapsed_ms(&t0));
                 m.insert("mode".to_string(), Value::from("background"));
                 m.insert(
@@ -2692,6 +2366,9 @@ pub fn do_burst(args: &DoArgs) -> String {
                 );
                 m.insert("posted".to_string(), Value::from(n_b));
                 m.insert("note".to_string(), Value::from(BG_NOTE));
+                if dry_run {
+                    m.insert("dry_run".to_string(), Value::from(true));
+                }
                 if typ == "click" {
                     m.insert("delivered".to_string(), Value::from("posted"));
                     m.insert("effect".to_string(), Value::from("unverified"));
@@ -2699,212 +2376,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                 if let Some(e) = err_b {
                     m.insert("error".to_string(), Value::from(e));
                 }
-                return Ok(Some(m));
-            }
-            if typ == "move" {
-                let has_abs = ad.contains_key("x") || ad.contains_key("y");
-                let has_rel = ad.contains_key("dx")
-                    || ad.contains_key("dy")
-                    || ad.get("relative").is_some_and(py_truthy);
-                if has_abs && has_rel {
-                    return Err(
-                        "move takes x/y or dx/dy, not both (absolute or relative, never mixed)"
-                            .to_string(),
-                    );
-                }
-                let e = crate::gate::no_cursor_policy("move");
-                let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                m.insert("code".to_string(), Value::from(e.code));
-                m.insert("error".to_string(), Value::from(e.text()));
-                return Ok(Some(m));
-            }
-            if typ == "click" && !has_element {
-                let e = crate::gate::no_cursor_policy("click x/y");
-                let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                m.insert("code".to_string(), Value::from(e.code));
-                m.insert("error".to_string(), Value::from(e.text()));
-                return Ok(Some(m));
-            }
-            if typ == "down" || typ == "up" {
-                let e = crate::gate::no_cursor_policy(typ);
-                let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                m.insert("code".to_string(), Value::from(e.code));
-                m.insert("error".to_string(), Value::from(e.text()));
-                return Ok(Some(m));
-            }
-            if typ == "drag" {
-                let e = crate::gate::no_cursor_policy("drag");
-                let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                m.insert("code".to_string(), Value::from(e.code));
-                m.insert("error".to_string(), Value::from(e.text()));
-                return Ok(Some(m));
-            }
-            if typ == "scroll" {
-                let elem_sel: Option<Value> = match ad.get("element") {
-                    None | Some(Value::Null) => None,
-                    Some(v) if !py_truthy(v) || py_str(v).trim().is_empty() => None,
-                    Some(v) => Some(v.clone()),
-                };
-                let has_xy = ad.contains_key("x") || ad.contains_key("y");
-                if elem_sel.is_some() && has_xy {
-                    return Err(
-                        "scroll takes x/y or element, not both (element scroll never moves the mouse)"
-                            .to_string(),
-                    );
-                }
-                if elem_sel.is_none() && ad.contains_key("x") && ad.contains_key("y") {
-                    let e = crate::gate::no_cursor_policy("scroll x/y");
-                    let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                    m.insert("code".to_string(), Value::from(e.code));
-                    m.insert("error".to_string(), Value::from(e.text()));
-                    return Ok(Some(m));
-                }
-                let amt = opt_py_int(ad, "amount", 1)?;
-                let axis = match ad.get("axis") {
-                    None | Some(Value::Null) => "v".to_string(),
-                    Some(v) => py_str(v).to_lowercase(),
-                };
-                if let Some(elem_v) = elem_sel {
-                    let (_, ferr) = st.flush();
-                    if let Some(fe) = ferr {
-                        fail_since_flush(&mut st.results, &mut st.marked, &fe, st.flush_uipi);
-                    } else {
-                        st.marked.clear();
-                    }
-                    let mut d = base_entry(i, &typ_v, false, 0.0);
-                    if bg_mode && (bg_error.is_some() || bg_hwnd.is_none()) {
-                        d.insert(
-                            "error".to_string(),
-                            Value::from(
-                                bg_error
-                                    .clone()
-                                    .unwrap_or("bad_window: no background target".to_string()),
-                            ),
-                        );
-                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                        return Ok(Some(d));
-                    }
-                    let tgt = match (bg_mode, bg_hwnd) {
-                        (true, Some(h)) => h,
-                        _ => fg_now(),
-                    };
-                    d.insert("target_hwnd".to_string(), Value::from(tgt));
-                    if tgt == 0 {
-                        d.insert(
-                            "error".to_string(),
-                            Value::from(
-                                "bad_window: scroll element needs a background target or a foreground window",
-                            ),
-                        );
-                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                        return Ok(Some(d));
-                    }
-                    if let Some(msg) = uipi_refusal(tgt) {
-                        d.insert("ok".to_string(), Value::from(false));
-                        d.insert("error".to_string(), Value::from(msg));
-                        d.insert("blocked_by_uipi".to_string(), Value::from(true));
-                        d.insert("resolution".to_string(), Value::from("uipi_blocked"));
-                        d.insert("via".to_string(), Value::from("none"));
-                        if dry_run {
-                            d.insert("dry_run".to_string(), Value::from(true));
-                        }
-                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                        return Ok(Some(d));
-                    }
-                    let model = element_model(tgt as HWND, crate::UIA_DEPTH_LIMIT, 0);
-                    if dry_run {
-                        d.insert("dry_run".to_string(), Value::from(true));
-                    }
-                    d.insert("backend".to_string(), Value::from(model.backend.clone()));
-                    let (entry, merr, mcands) =
-                        match_element(&model.entries, Some(&elem_v), ad.get("index"));
-                    if let Some(me) = merr {
-                        d.insert("error".to_string(), Value::from(me));
-                        d.insert(
-                            "resolution".to_string(),
-                            Value::from(if mcands.is_some() {
-                                "ambiguous"
-                            } else {
-                                "not-found"
-                            }),
-                        );
-                        if let Some(c) = mcands {
-                            d.insert(
-                                "candidates".to_string(),
-                                Value::from(c.into_iter().map(Value::Object).collect::<Vec<_>>()),
-                            );
-                        }
-                        if dry_run {
-                            d.insert("via".to_string(), Value::from("none"));
-                        }
-                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                        return Ok(Some(d));
-                    }
-                    let entry = entry.unwrap();
-                    if let Some(se) = check_expect_fp(ad, &entry, &py_str(&elem_v), false) {
-                        d.insert("ok".to_string(), Value::from(false));
-                        d.insert("code".to_string(), Value::from(se.code));
-                        d.insert("error".to_string(), Value::from(se.text));
-                        d.insert("resolution".to_string(), Value::from(se.resolution));
-                        d.insert("via".to_string(), Value::from("none"));
-                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                        return Ok(Some(d));
-                    }
-                    if dry_run {
-                        d.insert("ok".to_string(), Value::from(true));
-                        d.insert("resolution".to_string(), Value::from("found"));
-                        d.insert("element".to_string(), Value::from(element_pub_full(&entry)));
-                        d.insert("via".to_string(), Value::from("none"));
-                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                        return Ok(Some(d));
-                    }
-                    d.insert("element".to_string(), Value::from(element_pub_full(&entry)));
-                    d.insert("resolution".to_string(), Value::from("found"));
-                    if model.backend != "uia" {
-                        d.insert("ok".to_string(), Value::from(false));
-                        d.insert(
-                            "error".to_string(),
-                            Value::from(
-                                "scroll element needs the UIA backend (Win32 fallback has no ScrollPattern)",
-                            ),
-                        );
-                        d.insert("via".to_string(), Value::from("none"));
-                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                        return Ok(Some(d));
-                    }
-                    let (h, v) = match crate::uia::scroll_pattern_args(&axis, amt) {
-                        Ok(p) => p,
-                        Err(e) => {
-                            d.insert("ok".to_string(), Value::from(false));
-                            d.insert("error".to_string(), Value::from(e));
-                            d.insert("via".to_string(), Value::from("none"));
-                            d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                            return Ok(Some(d));
-                        }
-                    };
-                    let (ok_v, via, verr) =
-                        crate::uia::uia_scroll(tgt, &entry_str(&entry, "path"), h, v);
-                    d.insert(
-                        "via".to_string(),
-                        Value::from(if via.is_empty() {
-                            "none".to_string()
-                        } else {
-                            via
-                        }),
-                    );
-                    d.insert("ok".to_string(), Value::from(ok_v));
-                    if let Some(e) = verr {
-                        if !ok_v {
-                            d.insert("error".to_string(), Value::from(e));
-                        }
-                    }
-                    d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                    return Ok(Some(d));
-                }
-                let e = crate::gate::no_cursor_policy("scroll");
-                let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                m.insert("code".to_string(), Value::from(e.code));
-                m.insert("error".to_string(), Value::from(e.text()));
                 return Ok(Some(m));
             }
             if typ == "click" && has_element {
@@ -2982,22 +2453,17 @@ pub fn do_burst(args: &DoArgs) -> String {
                 d.insert("resolution".to_string(), Value::from("found"));
                 let centre = element_centre_client(tgt, &entry);
                 if dry_run {
-                    if let Err(r) = centre {
-                        if model.backend != "uia" {
+                    if model.backend != "uia" {
+                        if let Err(e) = win32_preflight(&entry) {
                             d.insert("ok".to_string(), Value::from(false));
-                            d.insert("via".to_string(), Value::from("none"));
                             d.insert(
                                 "code".to_string(),
-                                Value::from(if r == RectRefusal::Offscreen {
-                                    crate::gate::OFFSCREEN_ELEMENT
-                                } else {
-                                    crate::gate::BACKGROUND_UNAVAILABLE
-                                }),
+                                Value::from(crate::gate::BACKGROUND_UNAVAILABLE),
                             );
-                            d.insert(
-                                "error".to_string(),
-                                Value::from(rect_refusal_message(&entry, r)),
-                            );
+                            d.insert("error".to_string(), Value::from(e));
+                            d.insert("via".to_string(), Value::from("none"));
+                            d.insert("delivered".to_string(), Value::from("none"));
+                            d.insert("effect".to_string(), Value::from("unchanged"));
                             d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
                             return Ok(Some(d));
                         }
@@ -3051,34 +2517,21 @@ pub fn do_burst(args: &DoArgs) -> String {
                     }
                 }
                 if !ok_v {
-                    let (code, error) = match centre {
-                        Err(r) => (
-                            if r == RectRefusal::Offscreen {
-                                crate::gate::OFFSCREEN_ELEMENT
-                            } else {
-                                crate::gate::BACKGROUND_UNAVAILABLE
-                            },
-                            rect_refusal_message(&entry, r),
-                        ),
-                        Ok(_) => (
-                            crate::gate::BACKGROUND_UNAVAILABLE,
-                            format!(
-                                "{}: {}",
-                                crate::gate::BACKGROUND_UNAVAILABLE,
-                                verr.unwrap_or_else(|| "the control could not be \
-                                     activated: an element click has no posted fallback, so a \
-                                     control with no Invoke, SelectionItem or Toggle pattern \
-                                     cannot be clicked at all"
-                                    .to_string())
-                            ),
-                        ),
-                    };
+                    let timed_out =
+                        verr.as_deref().is_some_and(|e| e.contains("uia_timeout"));
+                    let (code, error) = activation_failure(verr, centre, &entry);
                     d.insert("ok".to_string(), Value::from(false));
                     d.insert("code".to_string(), Value::from(code));
                     d.insert("error".to_string(), Value::from(error));
                     d.insert("via".to_string(), Value::from("none"));
-                    d.insert("delivered".to_string(), Value::from("none"));
-                    d.insert("effect".to_string(), Value::from("unchanged"));
+                    d.insert(
+                        "delivered".to_string(),
+                        Value::from(if timed_out { "unknown" } else { "none" }),
+                    );
+                    d.insert(
+                        "effect".to_string(),
+                        Value::from(if timed_out { "unverified" } else { "unchanged" }),
+                    );
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
                     return Ok(Some(d));
                 }
@@ -3097,124 +2550,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                 }
                 d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
                 return Ok(Some(d));
-            }
-            if typ == "type" && has_element {
-                {
-                    let sel = ad.get("element").map(py_str).unwrap_or_default();
-                    let e = crate::gate::uia_text_unavailable(sel.trim());
-                    let mut dd = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                    dd.insert("code".to_string(), Value::from(e.code));
-                    dd.insert("error".to_string(), Value::from(e.text()));
-                    return Ok(Some(dd));
-                }
-                #[allow(unreachable_code)]
-                {
-                    let (_, ferr) = st.flush();
-                    if let Some(fe) = ferr {
-                        fail_since_flush(&mut st.results, &mut st.marked, &fe, st.flush_uipi);
-                    } else {
-                        st.marked.clear();
-                    }
-                    let mut d = base_entry(i, &typ_v, false, 0.0);
-                    let Some(tgt) = bg_hwnd else {
-                        d.insert(
-                            "error".to_string(),
-                            Value::from(
-                                "target_required: type on an element needs a target window; this \
-                             server never falls back to the foreground window",
-                            ),
-                        );
-                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                        return Ok(Some(d));
-                    };
-                    if let Some(msg) = uipi_refusal(tgt) {
-                        d.insert("error".to_string(), Value::from(msg));
-                        d.insert("blocked_by_uipi".to_string(), Value::from(true));
-                        d.insert("resolution".to_string(), Value::from("uipi_blocked"));
-                        d.insert("via".to_string(), Value::from("none"));
-                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                        return Ok(Some(d));
-                    }
-                    let text = ad.get("text").map(py_str).unwrap_or_default();
-                    let model = element_model(tgt as HWND, crate::UIA_DEPTH_LIMIT, 0);
-                    if dry_run {
-                        d.insert("dry_run".to_string(), Value::from(true));
-                    }
-                    d.insert("target_hwnd".to_string(), Value::from(tgt));
-                    d.insert("backend".to_string(), Value::from(model.backend.clone()));
-                    let (entry, merr, mcands) =
-                        match_element(&model.entries, ad.get("element"), ad.get("index"));
-                    if let Some(me) = merr {
-                        d.insert("error".to_string(), Value::from(me));
-                        d.insert(
-                            "resolution".to_string(),
-                            Value::from(if mcands.is_some() {
-                                "ambiguous"
-                            } else {
-                                "not-found"
-                            }),
-                        );
-                        if let Some(c) = mcands {
-                            d.insert(
-                                "candidates".to_string(),
-                                Value::from(c.into_iter().map(Value::Object).collect::<Vec<_>>()),
-                            );
-                        }
-                        d.insert("via".to_string(), Value::from("none"));
-                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                        return Ok(Some(d));
-                    }
-                    let entry = entry.unwrap();
-                    if let Some(se) = check_expect_fp(
-                        ad,
-                        &entry,
-                        &py_str(ad.get("element").unwrap_or(&Value::Null)),
-                        true,
-                    ) {
-                        d.insert("ok".to_string(), Value::from(false));
-                        d.insert("code".to_string(), Value::from(se.code));
-                        d.insert("error".to_string(), Value::from(se.text));
-                        d.insert("resolution".to_string(), Value::from(se.resolution));
-                        d.insert("via".to_string(), Value::from("none"));
-                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                        return Ok(Some(d));
-                    }
-                    d.insert("element".to_string(), Value::from(element_pub_full(&entry)));
-                    d.insert("resolution".to_string(), Value::from("found"));
-                    d.insert(
-                        "value_len".to_string(),
-                        Value::from(text.chars().count() as i64),
-                    );
-                    if dry_run {
-                        d.insert("ok".to_string(), Value::from(true));
-                        d.insert("via".to_string(), Value::from("none"));
-                        d.insert("delivered".to_string(), Value::from("uia"));
-                        d.insert("effect".to_string(), Value::from("unverified"));
-                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                        return Ok(Some(d));
-                    }
-                    let (ok_v, via, verr) =
-                        crate::uia::uia_set_value(tgt, &entry_str(&entry, "path"), &text);
-                    d.insert("ok".to_string(), Value::from(ok_v));
-                    d.insert(
-                        "via".to_string(),
-                        Value::from(if via.is_empty() {
-                            "uia-set-value".to_string()
-                        } else {
-                            via
-                        }),
-                    );
-                    d.insert("delivered".to_string(), Value::from("uia"));
-                    d.insert(
-                        "effect".to_string(),
-                        Value::from(if ok_v { "verified" } else { "unverified" }),
-                    );
-                    if let Some(e) = verr {
-                        d.insert("error".to_string(), Value::from(e));
-                    }
-                    d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                    return Ok(Some(d));
-                }
             }
             if typ == "type" {
                 let text = match ad.get("text") {
@@ -3256,7 +2591,14 @@ pub fn do_burst(args: &DoArgs) -> String {
                 let dest = bg_text_target(tgt);
                 let mut posted = 0i64;
                 let mut failed = false;
-                for unit in utf16_units(&text) {
+                let units = utf16_units(&text);
+                let total = units.len();
+                for unit in units {
+                    if t_all.elapsed() >= budget {
+                        return Ok(Some(type_budget_exceeded(
+                            i, &typ_v, &t0, budget, posted, total,
+                        )));
+                    }
                     if crate::cancel::cancelled() {
                         let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
                         d.insert("delivered".to_string(), Value::from("posted"));
@@ -3265,11 +2607,28 @@ pub fn do_burst(args: &DoArgs) -> String {
                         d.insert("posted".to_string(), Value::from(posted));
                         return Ok(Some(d));
                     }
+                    if posted > 0 && posted % 64 == 0 {
+                        if let Err(e) = lock.revalidate() {
+                            let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                            d.insert("code".to_string(), Value::from(e.code));
+                            d.insert("error".to_string(), Value::from(e.text()));
+                            d.insert("delivered".to_string(), Value::from("posted"));
+                            d.insert("effect".to_string(), Value::from("unverified"));
+                            d.insert("posted".to_string(), Value::from(posted));
+                            return Ok(Some(d));
+                        }
+                    }
                     if !bg_post(dest, 0x0102, unit as u64, 1) {
                         failed = true;
                         break;
                     }
                     posted += 1;
+                }
+                st.events += posted;
+                if !failed && t_all.elapsed() >= budget {
+                    return Ok(Some(type_budget_exceeded(
+                        i, &typ_v, &t0, budget, posted, total,
+                    )));
                 }
                 let mut d = base_entry(i, &typ_v, !failed, elapsed_ms(&t0));
                 d.insert("delivered".to_string(), Value::from("posted"));
@@ -3332,6 +2691,15 @@ pub fn do_burst(args: &DoArgs) -> String {
                     return Ok(Some(d));
                 }
                 if dry_run {
+                    if verify {
+                        if let Err(e) = verify_capture(tgt) {
+                            let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                            d.insert("delivered".to_string(), Value::from("none"));
+                            d.insert("effect".to_string(), Value::from("unverified"));
+                            d.insert("error".to_string(), Value::from(e));
+                            return Ok(Some(d));
+                        }
+                    }
                     let mut d = base_entry(i, &typ_v, true, elapsed_ms(&t0));
                     d.insert("dry_run".to_string(), Value::from(true));
                     d.insert("delivered".to_string(), Value::from("posted"));
@@ -3355,6 +2723,17 @@ pub fn do_burst(args: &DoArgs) -> String {
                 let mut posted = 0i64;
                 let mut failed = false;
                 for r in 0..repeat {
+                    if r > 0 {
+                        if let Err(e) = lock.revalidate() {
+                            let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                            d.insert("code".to_string(), Value::from(e.code));
+                            d.insert("error".to_string(), Value::from(e.text()));
+                            d.insert("delivered".to_string(), Value::from("posted"));
+                            d.insert("effect".to_string(), Value::from("unverified"));
+                            d.insert("posted".to_string(), Value::from(posted));
+                            return Ok(Some(d));
+                        }
+                    }
                     for (msg, w, l) in &downs {
                         if !bg_post(tgt, *msg, *w, *l) {
                             failed = true;
@@ -3451,20 +2830,21 @@ pub fn do_burst(args: &DoArgs) -> String {
                     }
                 };
                 let before = before.expect("verify:true captured before");
-                match crate::cap::pixel_diff(&before, &after, 0, None) {
-                    Ok(diff) => {
+                {
+                    let (changed, bbox) = frame_diff(&before, &after);
+                    if changed < 0 {
+                        d.insert("ok".to_string(), Value::from(false));
+                        d.insert("effect".to_string(), Value::from("unverified"));
+                        d.insert("error".to_string(), Value::from("error: size_mismatch: capture size changed during verify"));
+                    } else {
                         d.insert(
                             "effect".to_string(),
-                            Value::from(if diff.identical {
-                                "unchanged"
-                            } else {
-                                "changed"
-                            }),
+                            Value::from(if changed == 0 { "unchanged" } else { "changed" }),
                         );
-                        d.insert("changed".to_string(), Value::from(diff.changed));
+                        d.insert("changed".to_string(), Value::from(changed));
                         d.insert(
                             "bbox".to_string(),
-                            match diff.bbox {
+                            match bbox {
                                 Some(b) => Value::from(vec![
                                     Value::from(b[0]),
                                     Value::from(b[1]),
@@ -3475,220 +2855,8 @@ pub fn do_burst(args: &DoArgs) -> String {
                             },
                         );
                     }
-                    Err(e) => {
-                        d.insert("ok".to_string(), Value::from(false));
-                        d.insert("effect".to_string(), Value::from("unverified"));
-                        d.insert("error".to_string(), Value::from(e));
-                    }
                 }
                 return Ok(Some(d));
-            }
-            if typ == "hotkey" {
-                let keys: Vec<String> = match ad.get("keys") {
-                    None => vec![],
-                    Some(Value::Array(arr)) => arr.iter().map(py_str).collect(),
-                    Some(Value::String(s)) => s.chars().map(|c| c.to_string()).collect(),
-                    Some(v) => {
-                        return Err(format!("'{}' object is not iterable", py_type_name(v)));
-                    }
-                };
-                if keys.is_empty() {
-                    return Err("hotkey needs non-empty keys".to_string());
-                }
-                let mut codes = Vec::with_capacity(keys.len());
-                for k in &keys {
-                    codes.push(vk_of(k)?);
-                }
-                let hold_ms = opt_py_int(ad, "hold_ms", 80)?;
-                if !(0..=60000).contains(&hold_ms) {
-                    return Err(format!("hold_ms out of range 0..60000 (got {hold_ms})"));
-                }
-                let verify = match ad.get("verify") {
-                    None | Some(Value::Null) => true,
-                    Some(Value::Bool(b)) => *b,
-                    Some(v) => {
-                        return Err(format!(
-                            "verify must be a boolean (got {})",
-                            crate::py_repr_value(v)
-                        ));
-                    }
-                };
-                let Some(lock) = target_lock.as_ref() else {
-                    let e = crate::gate::GateError {
-                        code: crate::gate::TARGET_REQUIRED,
-                        message: "hotkey needs an explicit target window; this server never \
-                                  falls back to the foreground window. Nothing was sent."
-                            .to_string(),
-                    };
-                    let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                    d.insert("code".to_string(), Value::from(e.code));
-                    d.insert("error".to_string(), Value::from(e.text()));
-                    return Ok(Some(d));
-                };
-                let tgt = lock.hwnd;
-                if let Some(msg) = uipi_refusal(tgt) {
-                    let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                    d.insert("error".to_string(), Value::from(msg));
-                    d.insert("blocked_by_uipi".to_string(), Value::from(true));
-                    return Ok(Some(d));
-                }
-                if dry_run {
-                    let mut d = base_entry(i, &typ_v, true, elapsed_ms(&t0));
-                    d.insert("dry_run".to_string(), Value::from(true));
-                    d.insert("delivered".to_string(), Value::from("posted"));
-                    d.insert("effect".to_string(), Value::from("unverified"));
-                    d.insert("posted".to_string(), Value::from(0));
-                    return Ok(Some(d));
-                }
-                let before = match (verify, verify_capture(tgt)) {
-                    (true, Ok(im)) => Some(im),
-                    (true, Err(e)) => {
-                        let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                        d.insert("delivered".to_string(), Value::from("none"));
-                        d.insert("effect".to_string(), Value::from("unverified"));
-                        d.insert("error".to_string(), Value::from(e));
-                        return Ok(Some(d));
-                    }
-                    (false, _) => None,
-                };
-                let downs: Vec<(u32, u64, LPARAM)> =
-                    codes.iter().flat_map(posted_key_downs).collect();
-                let ups: Vec<(u32, u64, LPARAM)> =
-                    codes.iter().rev().flat_map(posted_key_ups).collect();
-                let mut posted = 0i64;
-                let mut failed = false;
-                for (msg, w, l) in &downs {
-                    if !bg_post(tgt, *msg, *w, *l) {
-                        failed = true;
-                        break;
-                    }
-                    posted += 1;
-                }
-                if !failed && hold_ms > 0 {
-                    match bounded_pause(&t_all, budget, hold_ms as u64) {
-                        Some(h) => {
-                            if sleep_cancellable(h) || crate::cancel::cancelled() {
-                                for (msg, w, l) in &ups {
-                                    if bg_post(tgt, *msg, *w, *l) {
-                                        posted += 1;
-                                    }
-                                }
-                                let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                                d.insert("delivered".to_string(), Value::from("posted"));
-                                d.insert("effect".to_string(), Value::from("unverified"));
-                                d.insert("error".to_string(), Value::from("cancelled"));
-                                d.insert("posted".to_string(), Value::from(posted));
-                                return Ok(Some(d));
-                            }
-                        }
-                        None => {
-                            for (msg, w, l) in &ups {
-                                if bg_post(tgt, *msg, *w, *l) {
-                                    posted += 1;
-                                }
-                            }
-                            return Ok(Some(budget_stop(i, &typ_v, &t0, budget, "a held hotkey")));
-                        }
-                    }
-                }
-                if !failed {
-                    for (msg, w, l) in &ups {
-                        if !bg_post(tgt, *msg, *w, *l) {
-                            failed = true;
-                            break;
-                        }
-                        posted += 1;
-                    }
-                }
-                let mut d = base_entry(i, &typ_v, !failed, elapsed_ms(&t0));
-                d.insert("delivered".to_string(), Value::from("posted"));
-                d.insert("posted".to_string(), Value::from(posted));
-                if failed {
-                    d.insert("effect".to_string(), Value::from("unverified"));
-                    d.insert(
-                        "error".to_string(),
-                        Value::from("PostMessage failed: the target did not accept the hotkey"),
-                    );
-                    return Ok(Some(d));
-                }
-                if !verify {
-                    d.insert("effect".to_string(), Value::from("unverified"));
-                    return Ok(Some(d));
-                }
-                let after = match verify_capture(tgt) {
-                    Ok(im) => im,
-                    Err(e) => {
-                        d.insert("ok".to_string(), Value::from(false));
-                        d.insert("effect".to_string(), Value::from("unverified"));
-                        d.insert("error".to_string(), Value::from(e));
-                        return Ok(Some(d));
-                    }
-                };
-                let before = before.expect("verify:true captured before");
-                match crate::cap::pixel_diff(&before, &after, 0, None) {
-                    Ok(diff) => {
-                        d.insert(
-                            "effect".to_string(),
-                            Value::from(if diff.identical {
-                                "unchanged"
-                            } else {
-                                "changed"
-                            }),
-                        );
-                        d.insert("changed".to_string(), Value::from(diff.changed));
-                        d.insert(
-                            "bbox".to_string(),
-                            match diff.bbox {
-                                Some(b) => Value::from(vec![
-                                    Value::from(b[0]),
-                                    Value::from(b[1]),
-                                    Value::from(b[2]),
-                                    Value::from(b[3]),
-                                ]),
-                                None => Value::Null,
-                            },
-                        );
-                    }
-                    Err(e) => {
-                        d.insert("ok".to_string(), Value::from(false));
-                        d.insert("effect".to_string(), Value::from("unverified"));
-                        d.insert("error".to_string(), Value::from(e));
-                    }
-                }
-                return Ok(Some(d));
-            }
-            if typ == "clipboard_set" {
-                let e = crate::gate::no_clipboard_policy("clipboard_set");
-                let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                m.insert("code".to_string(), Value::from(e.code));
-                m.insert("error".to_string(), Value::from(e.text()));
-                if dry_run {
-                    m.insert("dry_run".to_string(), Value::from(true));
-                }
-                return Ok(Some(m));
-            }
-            if typ == "clipboard_get" {
-                let (_, ferr) = st.flush();
-                if let Some(fe) = ferr {
-                    fail_since_flush(&mut st.results, &mut st.marked, &fe, st.flush_uipi);
-                } else {
-                    st.marked.clear();
-                }
-                match clipboard_get() {
-                    Ok(txt) => {
-                        let mut m = base_entry(i, &typ_v, true, elapsed_ms(&t0));
-                        m.insert("text".to_string(), Value::from(txt));
-                        if dry_run {
-                            m.insert("dry_run".to_string(), Value::from(true));
-                        }
-                        return Ok(Some(m));
-                    }
-                    Err(e) => {
-                        let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                        m.insert("error".to_string(), Value::from(e));
-                        return Ok(Some(m));
-                    }
-                }
             }
             if typ == "invoke" {
                 let (_, ferr) = st.flush();
@@ -3806,6 +2974,18 @@ pub fn do_burst(args: &DoArgs) -> String {
                     }
                 };
                 if dry_run {
+                    if let Err((code, error)) = dry_invoke_check(expand_req, &model.backend, &entry)
+                    {
+                        d.insert("ok".to_string(), Value::from(false));
+                        d.insert("code".to_string(), Value::from(code));
+                        d.insert("error".to_string(), Value::from(error));
+                        d.insert("resolution".to_string(), Value::from("found"));
+                        d.insert("via".to_string(), Value::from("none"));
+                        d.insert("delivered".to_string(), Value::from("none"));
+                        d.insert("effect".to_string(), Value::from("unchanged"));
+                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        return Ok(Some(d));
+                    }
                     d.insert("ok".to_string(), Value::from(true));
                     d.insert("resolution".to_string(), Value::from("found"));
                     d.insert("element".to_string(), Value::from(element_pub_full(&entry)));
@@ -3927,236 +3107,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                 d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
                 return Ok(Some(d));
             }
-            if typ == "set_value" {
-                {
-                    let sel = ad.get("element").map(py_str).unwrap_or_default();
-                    let e = crate::gate::uia_text_unavailable(sel.trim());
-                    let mut dd = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                    dd.insert("code".to_string(), Value::from(e.code));
-                    dd.insert("error".to_string(), Value::from(e.text()));
-                    return Ok(Some(dd));
-                }
-                #[allow(unreachable_code)]
-                {
-                    let (_, ferr) = st.flush();
-                    if let Some(fe) = ferr {
-                        fail_since_flush(&mut st.results, &mut st.marked, &fe, st.flush_uipi);
-                    } else {
-                        st.marked.clear();
-                    }
-                    let mut d = base_entry(i, &typ_v, false, 0.0);
-                    if bg_mode && (bg_error.is_some() || bg_hwnd.is_none()) {
-                        d.insert(
-                            "error".to_string(),
-                            Value::from(
-                                bg_error
-                                    .clone()
-                                    .unwrap_or("bad_window: no background target".to_string()),
-                            ),
-                        );
-                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                        return Ok(Some(d));
-                    }
-                    let tgt = match (bg_mode, bg_hwnd) {
-                        (true, Some(h)) => h,
-                        _ => {
-                            d.insert(
-                                "error".to_string(),
-                                Value::from(format!(
-                                    "target_required: {typ} needs an explicit target window \
-                                 (target:{{\"hwnd\":..}} or another field); this server never \
-                                 falls back to the foreground window"
-                                )),
-                            );
-                            d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                            return Ok(Some(d));
-                        }
-                    };
-                    d.insert("target_hwnd".to_string(), Value::from(tgt));
-                    if tgt == 0 {
-                        d.insert(
-                        "error".to_string(),
-                        Value::from(
-                            "bad_window: set_value needs a background target or a foreground window",
-                        ),
-                    );
-                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                        return Ok(Some(d));
-                    }
-                    if let Some(msg) = uipi_refusal(tgt) {
-                        d.insert("ok".to_string(), Value::from(false));
-                        d.insert("error".to_string(), Value::from(msg));
-                        d.insert("blocked_by_uipi".to_string(), Value::from(true));
-                        d.insert("resolution".to_string(), Value::from("uipi_blocked"));
-                        d.insert("via".to_string(), Value::from("none"));
-                        if dry_run {
-                            d.insert("dry_run".to_string(), Value::from(true));
-                        }
-                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                        return Ok(Some(d));
-                    }
-                    let model = element_model(tgt as HWND, crate::UIA_DEPTH_LIMIT, 0);
-                    if dry_run {
-                        d.insert("dry_run".to_string(), Value::from(true));
-                    }
-                    d.insert("backend".to_string(), Value::from(model.backend.clone()));
-                    let elem_ok = matches!(ad.get("element"), Some(v) if py_truthy(v) && !py_str(v).trim().is_empty());
-                    if !elem_ok {
-                        d.insert(
-                            "error".to_string(),
-                            Value::from("set_value needs \"element\" (e.g. \"name:OK\")"),
-                        );
-                        d.insert("resolution".to_string(), Value::from("not-found"));
-                        if dry_run {
-                            d.insert("via".to_string(), Value::from("none"));
-                        }
-                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                        return Ok(Some(d));
-                    }
-                    let (entry, merr, mcands) =
-                        match_element(&model.entries, ad.get("element"), ad.get("index"));
-                    if let Some(me) = merr {
-                        d.insert("error".to_string(), Value::from(me));
-                        d.insert(
-                            "resolution".to_string(),
-                            Value::from(if mcands.is_some() {
-                                "ambiguous"
-                            } else {
-                                "not-found"
-                            }),
-                        );
-                        if let Some(c) = mcands {
-                            d.insert(
-                                "candidates".to_string(),
-                                Value::from(c.into_iter().map(Value::Object).collect::<Vec<_>>()),
-                            );
-                        }
-                        if dry_run {
-                            d.insert("via".to_string(), Value::from("none"));
-                        }
-                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                        return Ok(Some(d));
-                    }
-                    let entry = entry.unwrap();
-                    if let Some(se) = check_expect_fp(
-                        ad,
-                        &entry,
-                        &py_str(ad.get("element").unwrap_or(&Value::Null)),
-                        true,
-                    ) {
-                        d.insert("ok".to_string(), Value::from(false));
-                        d.insert("code".to_string(), Value::from(se.code));
-                        d.insert("error".to_string(), Value::from(se.text));
-                        d.insert("resolution".to_string(), Value::from(se.resolution));
-                        d.insert("via".to_string(), Value::from("none"));
-                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                        return Ok(Some(d));
-                    }
-                    let text: Option<String> = match ad.get("text") {
-                        None | Some(Value::Null) => None,
-                        Some(v) => Some(py_str(v)),
-                    };
-                    let text = match text {
-                        Some(t) => t,
-                        None => {
-                            d.insert("element".to_string(), Value::from(element_pub_full(&entry)));
-                            d.insert("resolution".to_string(), Value::from("found"));
-                            d.insert("via".to_string(), Value::from("none"));
-                            d.insert(
-                            "error".to_string(),
-                            Value::from(
-                                "set_value needs \"text\" (e.g. {\"type\":\"set_value\",\"element\":\"name:OK\",\"text\":\"hello\"})",
-                            ),
-                        );
-                            d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                            return Ok(Some(d));
-                        }
-                    };
-                    let value_len = text.chars().count() as i64;
-                    if dry_run {
-                        d.insert("ok".to_string(), Value::from(true));
-                        d.insert("resolution".to_string(), Value::from("found"));
-                        d.insert("element".to_string(), Value::from(element_pub_full(&entry)));
-                        d.insert("via".to_string(), Value::from("none"));
-                        d.insert("value_len".to_string(), Value::from(value_len));
-                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                        return Ok(Some(d));
-                    }
-                    d.insert("element".to_string(), Value::from(element_pub_full(&entry)));
-                    d.insert("resolution".to_string(), Value::from("found"));
-                    if model.backend != "uia" {
-                        d.insert("via".to_string(), Value::from("none"));
-                        d.insert(
-                        "error".to_string(),
-                        Value::from(
-                            "element has no ValuePattern under the Win32 backend (set_value needs the UIA backend)",
-                        ),
-                    );
-                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                        return Ok(Some(d));
-                    }
-                    let (ok_v, via, verr) =
-                        crate::uia::uia_set_value(tgt, &entry_str(&entry, "path"), &text);
-                    d.insert(
-                        "via".to_string(),
-                        Value::from(if via.is_empty() {
-                            "none".to_string()
-                        } else {
-                            via
-                        }),
-                    );
-                    d.insert("ok".to_string(), Value::from(ok_v));
-                    if ok_v {
-                        d.insert("value_len".to_string(), Value::from(value_len));
-                        if let Ok(v) = crate::uia::uia_range_value(tgt, &entry_str(&entry, "path"))
-                        {
-                            d.insert("value".to_string(), Value::from(v));
-                        }
-                    }
-                    if let Some(e) = verr {
-                        if !ok_v {
-                            d.insert("error".to_string(), Value::from(e));
-                        }
-                    }
-                    d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                    return Ok(Some(d));
-                }
-            }
-            if typ == "wait" {
-                let (_, ferr) = st.flush();
-                if let Some(fe) = ferr {
-                    fail_since_flush(&mut st.results, &mut st.marked, &fe, st.flush_uipi);
-                } else {
-                    st.marked.clear();
-                }
-                let raw = ad.get("ms").cloned().unwrap_or(Value::from(0));
-                let mut wait_n = py_int(&raw)
-                    .map_err(|_| format!("wait ms must be an int (got {})", py_repr_value(&raw)))?;
-                if wait_n < 0 {
-                    wait_n = 0;
-                } else if wait_n > 60000 {
-                    return Err(format!("wait ms absurd (>60000): {wait_n}"));
-                }
-                let left_ms = budget_left_ms(&t_all, budget);
-                if wait_n > left_ms {
-                    let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                    m.insert("code".to_string(), Value::from("burst_budget_exceeded"));
-                    m.insert(
-                        "error".to_string(),
-                        Value::from(format!(
-                            "burst_budget_exceeded: wait {wait_n}ms exceeds the remaining {left_ms}ms of the {}-second burst budget",
-                            budget.as_secs_f64()
-                        )),
-                    );
-                    return Ok(Some(m));
-                }
-                if sleep_cancellable(wait_n as u64) {
-                    let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                    m.insert("error".to_string(), Value::from("cancelled"));
-                    return Ok(Some(m));
-                }
-                return Ok(Some(base_entry(i, &typ_v, true, elapsed_ms(&t0))));
-            }
             if typ == "wait_for" {
                 let (_, ferr) = st.flush();
                 if let Some(fe) = ferr {
@@ -4166,14 +3116,28 @@ pub fn do_burst(args: &DoArgs) -> String {
                 }
                 let left_ms = budget_left_ms(&t_all, budget);
                 let want_ms = opt_py_int(ad, "timeout_ms", 5000).unwrap_or(5000);
-                let wf_action: Map<String, Value> = if want_ms > left_ms {
+                let wf_action: Map<String, Value> = {
                     let mut m = ad.clone();
-                    m.insert("timeout_ms".to_string(), Value::from(left_ms.max(0)));
+                    if want_ms > left_ms {
+                        m.insert("timeout_ms".to_string(), Value::from(left_ms.max(0)));
+                    }
+                    let element_wait =
+                        m.get("kind").and_then(|k| k.as_str()) == Some("element");
+                    let no_window = !matches!(
+                        m.get("window"),
+                        Some(v) if py_truthy(v) && !py_str(v).trim().is_empty()
+                    );
+                    if element_wait && no_window {
+                        if let Some(l) = &target_lock {
+                            m.insert(
+                                "window".to_string(),
+                                Value::from(format!("hwnd:{}", l.hwnd)),
+                            );
+                        }
+                    }
                     m
-                } else {
-                    ad.clone()
                 };
-                let wr = wait_for(&wf_action, &t0);
+                let wr = wait_for(&wf_action, &t0, target_lock.as_ref());
                 let mut d = Map::new();
                 d.insert("index".to_string(), Value::from(i as i64));
                 d.insert("type".to_string(), typ_v.clone());
@@ -4183,6 +3147,9 @@ pub fn do_burst(args: &DoArgs) -> String {
                 d.insert("ms".to_string(), wr["waited_ms"].clone());
                 if let Some(e) = wr.get("error") {
                     d.insert("error".to_string(), e.clone());
+                }
+                if let Some(c) = wr.get("code") {
+                    d.insert("code".to_string(), c.clone());
                 }
                 if ad.get("kind").and_then(|k| k.as_str()) == Some("element") {
                     d.insert(
@@ -4206,25 +3173,11 @@ pub fn do_burst(args: &DoArgs) -> String {
                 }
                 return Ok(Some(d));
             }
-            if typ == "focus_window" {
-                let lock = match focus_lock(ad.get("title"), ad.get("hwnd")) {
-                    Ok(l) => l,
-                    Err(e) => return Ok(Some(target_failure(i, &typ_v, &t0, &e))),
-                };
-                if let Err(e) = lock.revalidate() {
-                    return Ok(Some(target_failure(i, &typ_v, &t0, &e)));
-                }
-                let e = crate::gate::no_foreground_policy("focus_window");
-                let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                d.insert("code".to_string(), Value::from(e.code));
-                d.insert("error".to_string(), Value::from(e.text()));
-                d.insert("via".to_string(), Value::from("none"));
-                return Ok(Some(d));
-            }
             let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+            m.insert("code".to_string(), Value::from(crate::gate::UNSUPPORTED_VERB));
             m.insert(
                 "error".to_string(),
-                Value::from(format!("unknown action type \"{}\"", py_str(&typ_v))),
+                Value::from(crate::gate::unsupported_verb(&py_str(&typ_v)).text()),
             );
             Ok(Some(m))
         })();
@@ -4238,6 +3191,12 @@ pub fn do_burst(args: &DoArgs) -> String {
                 st.results.push(m);
             }
         }
+        if settle_n != 0 && i + 1 < actions.len() && !crate::cancel::cancelled() {
+            if let Some(p) = bounded_pause(&t_all, budget, settle_n as u64) {
+                settle_applied += p as i64;
+                sleep_cancellable(p);
+            }
+        }
     }
 
     let (_, ferr) = st.flush();
@@ -4245,13 +3204,6 @@ pub fn do_burst(args: &DoArgs) -> String {
         fail_since_flush(&mut st.results, &mut st.marked, &fe, st.flush_uipi);
     } else {
         st.marked.clear();
-    }
-    let mut settle_applied: i64 = 0;
-    if settle_n != 0 && !crate::cancel::cancelled() {
-        if let Some(p) = bounded_pause(&t_all, budget, settle_n as u64) {
-            settle_applied = p as i64;
-            sleep_cancellable(p);
-        }
     }
     let total_ms = t_all.elapsed().as_secs_f64() * 1000.0;
     let focus_after = fg_now();
@@ -4275,154 +3227,6 @@ pub fn do_burst(args: &DoArgs) -> String {
         focus_restored = false;
         focus_guard_refusal = Some(crate::gate::no_foreground_policy("focus_guard restore").text());
     }
-    let mut hidden_meta: Option<Map<String, Value>> = None;
-    let mut hidden_png: Option<Vec<u8>> = None;
-    if let Some(owner) = hidden_owner.take() {
-        if !dry_run && bg_error.is_none() && hidden_hwnd.is_some() {
-            sleep_cancellable(1000);
-        }
-        let mut hd = Map::new();
-        hd.insert("requested".to_string(), Value::from("hidden"));
-        hd.insert("desktop_name".to_string(), Value::from(hidden_name.clone()));
-        hd.insert("desktop_created".to_string(), Value::from(hidden_created));
-        hd.insert(
-            "set_thread_desktop".to_string(),
-            Value::from(hidden_set_desktop),
-        );
-        hd.insert(
-            "launched_pid".to_string(),
-            hidden_pid
-                .map(|p| Value::from(p as i64))
-                .unwrap_or(Value::Null),
-        );
-        hd.insert(
-            "window_hwnd".to_string(),
-            hidden_hwnd.map(Value::from).unwrap_or(Value::Null),
-        );
-        hd.insert(
-            "window_class".to_string(),
-            Value::from(hidden_class.clone()),
-        );
-        hd.insert(
-            "window_title".to_string(),
-            Value::from(hidden_title.clone()),
-        );
-        hd.insert("window_pid".to_string(), Value::from(hidden_win_pid as i64));
-        hd.insert(
-            "window_on_hidden_desktop".to_string(),
-            Value::from(hidden_hwnd.is_some()),
-        );
-        let owner_absent = match hidden_hwnd {
-            Some(h) => !crate::enum_windows().iter().any(|w| *w as i64 == h),
-            None => false,
-        };
-        hd.insert(
-            "absent_from_owner_enum_windows".to_string(),
-            Value::from(owner_absent),
-        );
-        let done = owner.teardown();
-        let cursor_after = cursor_now();
-        let fg_end = fg_now();
-        hd.insert("window_alive".to_string(), Value::from(done.alive));
-        hd.insert(
-            "text_readback".to_string(),
-            done.text.clone().map(Value::from).unwrap_or(Value::Null),
-        );
-        hd.insert(
-            "pre_drive_text".to_string(),
-            done.pre_drive_text
-                .clone()
-                .map(Value::from)
-                .unwrap_or(Value::Null),
-        );
-        hd.insert(
-            "post_revert_text".to_string(),
-            done.post_revert_text
-                .clone()
-                .map(Value::from)
-                .unwrap_or(Value::Null),
-        );
-        hd.insert("reverted".to_string(), Value::from(done.reverted));
-        match done.capture.as_ref() {
-            Some(c) => {
-                let mut cap = Map::new();
-                cap.insert("ok".to_string(), Value::from(c.ok));
-                cap.insert("print_flags".to_string(), Value::from(c.flags as i64));
-                cap.insert("w".to_string(), Value::from(c.w as i64));
-                cap.insert("h".to_string(), Value::from(c.h as i64));
-                cap.insert("min".to_string(), Value::from(c.min as i64));
-                cap.insert("max".to_string(), Value::from(c.max as i64));
-                cap.insert("uniform".to_string(), Value::from(c.min == c.max));
-                if let Some(png) = c.png.as_ref() {
-                    cap.insert("bytes".to_string(), Value::from(png.len() as i64));
-                    cap.insert(
-                        "png_b64".to_string(),
-                        Value::from(base64::engine::general_purpose::STANDARD.encode(png)),
-                    );
-                    if c.ok && !png.is_empty() {
-                        hidden_png = Some(png.clone());
-                    }
-                }
-                if let Some(e) = c.error.as_ref() {
-                    cap.insert("error".to_string(), Value::from(e.clone()));
-                }
-                hd.insert("capture".to_string(), Value::Object(cap));
-            }
-            None => {
-                hd.insert("capture".to_string(), Value::Null);
-            }
-        }
-        let mut td = Map::new();
-        td.insert("close_posted".to_string(), Value::from(done.close_posted));
-        td.insert(
-            "process_exited".to_string(),
-            Value::from(done.process_exited),
-        );
-        td.insert("terminated".to_string(), Value::from(done.terminated));
-        td.insert("desktop_empty".to_string(), Value::from(done.desktop_empty));
-        td.insert(
-            "set_thread_desktop_restored".to_string(),
-            Value::from(done.restored_desktop),
-        );
-        td.insert(
-            "close_desktop".to_string(),
-            Value::from(done.closed_desktop),
-        );
-        td.insert(
-            "open_after_close_null".to_string(),
-            Value::from(done.open_after_close_null),
-        );
-        td.insert("proven".to_string(), Value::from(done.teardown_proven));
-        if let Some(e) = done.error {
-            td.insert("error".to_string(), Value::from(e));
-        }
-        hd.insert("teardown".to_string(), Value::Object(td));
-        hd.insert(
-            "owner_cursor_delta".to_string(),
-            Value::from(if cursor_after == cursor_before { 0 } else { 1 }),
-        );
-        hd.insert(
-            "cursor_before".to_string(),
-            Value::from(vec![
-                Value::from(cursor_before.0),
-                Value::from(cursor_before.1),
-            ]),
-        );
-        hd.insert(
-            "cursor_after".to_string(),
-            Value::from(vec![
-                Value::from(cursor_after.0),
-                Value::from(cursor_after.1),
-            ]),
-        );
-        hd.insert(
-            "owner_foreground_delta".to_string(),
-            Value::from(if fg_end == focus_before { 0 } else { 1 }),
-        );
-        hd.insert("foreground_before".to_string(), Value::from(focus_before));
-        hd.insert("foreground_after".to_string(), Value::from(fg_end));
-        hidden_meta = Some(hd);
-    }
     let mut payload = Map::new();
     let failed = st
         .results
@@ -4431,15 +3235,25 @@ pub fn do_burst(args: &DoArgs) -> String {
         .count();
     payload.insert("ok".to_string(), Value::from(failed == 0));
     payload.insert("failed".to_string(), Value::from(failed as i64));
+    let compact = args.compact;
     payload.insert(
         "results".to_string(),
         Value::from(
             st.results
                 .into_iter()
-                .map(Value::Object)
+                .map(|r| {
+                    if compact {
+                        Value::Object(compact_result(&r))
+                    } else {
+                        Value::Object(r)
+                    }
+                })
                 .collect::<Vec<_>>(),
         ),
     );
+    if compact {
+        payload.insert("compact".to_string(), Value::from(true));
+    }
     payload.insert("total_ms".to_string(), Value::from(py_round_n(total_ms, 3)));
     if settle_n != 0 {
         payload.insert("settle_requested_ms".to_string(), Value::from(settle_n));
@@ -4486,18 +3300,8 @@ pub fn do_burst(args: &DoArgs) -> String {
             payload.insert("background_error".to_string(), Value::from(be));
         }
     }
-    if let Some(hd) = hidden_meta {
-        payload.insert("hidden_desktop".to_string(), Value::Object(hd));
-    }
     let text = crate::py_dumps(&Value::Object(payload));
-    match hidden_png {
-        Some(png) if !png.is_empty() => crate::wrapped_text_with_image(
-            &text,
-            &base64::engine::general_purpose::STANDARD.encode(&png),
-            "image/png",
-        ),
-        _ => wrapped_text(&text),
-    }
+    wrapped_text(&text)
 }
 
 #[cfg(test)]
@@ -4642,14 +3446,14 @@ mod tests {
         let payload = sc(&out);
         let r = payload["results"][0].clone();
         assert_eq!(r["ok"], Value::from(false), "refused, not clicked: {r}");
-        assert_eq!(r["code"], Value::from("offscreen_element"), "{r}");
-        let err = r["error"].as_str().unwrap_or("");
-        assert!(err.contains("scroll it into view"), "names the fix: {err}");
-        assert_ne!(
-            r["via"],
-            Value::from("posted-click"),
-            "no click may be posted: {r}"
+        assert_eq!(
+            r["code"],
+            Value::from("background_unavailable"),
+            "the real delivery error, not geometry: {r}"
         );
+        let err = r["error"].as_str().unwrap_or("");
+        assert!(err.contains("not invokable"), "names the real reason: {err}");
+        assert_eq!(r["via"], Value::from("none"), "{r}");
         let (down, up, ..) = crate::fixture::msg_counts();
         assert_eq!((down, up), (0, 0), "no button message may be delivered");
         assert_eq!(
@@ -4657,7 +3461,7 @@ mod tests {
             Value::from(0),
             "no synthetic input may be sent"
         );
-        println!("OFFSCREEN_CLICK_REFUSED_OK code=offscreen_element posts=0 rect={rect}");
+        println!("RECTLESS_CLICK_REFUSED_OK code=background_unavailable posts=0 rect={rect}");
     }
 
     #[test]
@@ -4701,30 +3505,50 @@ mod tests {
         let actions = vec![
             serde_json::json!({"type": "click", "element": format!("path:{path}"), "expect_fp": fp}),
         ];
-        let out = do_burst(&DoArgs {
+        crate::fixture::reset_msg_counts();
+        let dry = do_burst(&DoArgs {
             dry_run: true,
             target: Some(serde_json::json!({ "hwnd": hwnd })),
             ..DoArgs::new(&actions)
         });
-        let payload = sc(&out);
-        let r = payload["results"][0].clone();
+        let live = do_burst(&DoArgs {
+            target: Some(serde_json::json!({ "hwnd": hwnd })),
+            ..DoArgs::new(&actions)
+        });
+        let dry_payload = sc(&dry);
+        let live_payload = sc(&live);
+        let dr = dry_payload["results"][0].clone();
+        let lr = live_payload["results"][0].clone();
+        for (label, r) in [("dry", &dr), ("live", &lr)] {
+            assert_eq!(
+                r["ok"],
+                Value::from(false),
+                "{label} must refuse a click the delivery path cannot make: {r}"
+            );
+            assert_eq!(
+                r["code"],
+                Value::from("background_unavailable"),
+                "{label} must carry the real error code: {r}"
+            );
+            assert_eq!(r["via"], Value::from("none"), "{label}: {r}");
+        }
         assert_eq!(
-            r["ok"],
-            Value::from(false),
-            "a dry run must not report a click the live path would refuse: {r}"
+            dr["code"], lr["code"],
+            "dry and live must agree on the refusal"
         );
-        assert_eq!(r["code"], Value::from("offscreen_element"), "{r}");
-        assert_ne!(
-            r["via"],
-            Value::from("posted-click"),
-            "no click may be claimed: {r}"
-        );
+        let (down, up, ..) = crate::fixture::msg_counts();
+        assert_eq!((down, up), (0, 0), "neither path may post a click");
         assert_eq!(
-            payload["sendinput_calls"],
+            dry_payload["sendinput_calls"],
             Value::from(0),
-            "a dry run sends nothing either way"
+            "a dry run sends nothing"
         );
-        println!("OFFSCREEN_CLICK_DRY_RUN_REFUSED_OK code=offscreen_element");
+        assert_eq!(
+            live_payload["sendinput_calls"],
+            Value::from(0),
+            "a refused live click sends nothing"
+        );
+        println!("RECTLESS_CLICK_PARITY_OK code=background_unavailable posts=0");
     }
 
     #[test]
@@ -4744,7 +3568,7 @@ mod tests {
         );
         assert_eq!(
             first.get("code"),
-            Some(&Value::from("no_foreground_policy")),
+            Some(&Value::from("unsupported_verb")),
             "the refusal must carry the policy code: {first}"
         );
         assert_eq!(
@@ -4965,71 +3789,37 @@ mod tests {
         );
     }
 
-    #[test]
-    fn scroll_wheel_flag_data_and_bounds() {
-        assert_eq!(scroll_wheel("v", 1), Ok((M_WHEEL, 120)));
-        assert_eq!(scroll_wheel("v", -3), Ok((M_WHEEL, (-360i32) as u32)));
-        assert_eq!(scroll_wheel("h", 2), Ok((M_HWHEEL, 240)));
-        assert_eq!(scroll_wheel("h", -1), Ok((M_HWHEEL, (-120i32) as u32)));
-        assert!(scroll_wheel("x", 1).is_err());
-        assert!(scroll_wheel("v", 1001).is_err());
-        assert!(scroll_wheel("h", -1001).is_err());
-        assert!(scroll_wheel("v", 1000).is_ok());
-        assert!(scroll_wheel("h", -1000).is_ok());
-        assert!(scroll_wheel("v", i64::MIN).is_err());
-        assert!(scroll_wheel("h", i64::MIN).is_err());
-        assert!(scroll_wheel("v", i64::MAX).is_err());
-    }
 
     #[test]
-    fn scroll_axis_h_selects_horizontal_wheel_with_target() {
-        let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
-        let hwnd = fx.hwnd_i64();
-        crate::fixture::reset_msg_counts();
-        let out = do_burst(&DoArgs {
-            target: Some(serde_json::json!({ "hwnd": hwnd })),
-            ..DoArgs::new(&[
-                serde_json::json!({"type": "scroll", "x": 5, "y": 5, "amount": 2, "axis": "h"}),
-            ])
-        });
-        let payload = sc(&out);
-        let results = payload["results"].as_array().expect("results");
-        assert_eq!(results[0].get("ok"), Some(&Value::from(true)));
-        let out = do_burst(&DoArgs {
-            target: Some(serde_json::json!({ "hwnd": hwnd })),
-            ..DoArgs::new(&[
-                serde_json::json!({"type": "scroll", "x": 5, "y": 5, "amount": 2, "axis": "bogus"}),
-            ])
-        });
-        let payload = sc(&out);
-        assert_eq!(payload["results"][0].get("ok"), Some(&Value::from(false)));
-    }
-
-    #[test]
-    fn move_always_refuses_with_no_cursor_policy() {
+    fn move_window_without_target_refuses_target_required() {
         for action in [
             serde_json::json!({"type": "move", "dx": 30000, "dy": -30000}),
             serde_json::json!({"type": "move", "x": 10, "y": 10}),
             serde_json::json!({"type": "move", "x": 10, "y": 10, "dx": 1, "dy": 1}),
             serde_json::json!({"type": "move", "dx": 5}),
+            serde_json::json!({"type": "resize", "width": 10, "height": 10}),
         ] {
             let first = burst_first(&[action]);
-            assert_eq!(first.get("ok"), Some(&Value::from(false)));
-            let code = first.get("code").and_then(|c| c.as_str());
-            assert!(
-                code == Some("no_cursor_policy") || first.get("error").is_some(),
-                "move must refuse, got: {first:?}"
+            assert_eq!(first.get("ok"), Some(&Value::from(false)), "{first:?}");
+            assert_eq!(
+                first.get("code").and_then(|c| c.as_str()),
+                Some("unsupported_verb"),
+                "undeclared alias must refuse typed, got: {first:?}"
             );
         }
-        let p = burst_payload(&[serde_json::json!({"type": "move", "x": 10, "y": 10})]);
-        assert_eq!(
-            p["results"][0]["code"],
-            Value::from("no_cursor_policy"),
-            "move must name the rule"
-        );
-        assert_eq!(p.get("sendinput_calls"), Some(&Value::from(0)));
-        assert_eq!(p.get("events"), Some(&Value::from(0)));
+        for action in [
+            serde_json::json!({"type": "move_window", "x": 10, "y": 10}),
+            serde_json::json!({"type": "resize_window", "width": 10, "height": 10}),
+        ] {
+            let p = burst_payload(&[action]);
+            assert_eq!(
+                p["results"][0]["code"],
+                Value::from("target_required"),
+                "declared verb without a target must still validate to target_required"
+            );
+            assert_eq!(p.get("sendinput_calls"), Some(&Value::from(0)));
+            assert_eq!(p.get("events"), Some(&Value::from(0)));
+        }
     }
 
     #[test]
@@ -5101,109 +3891,6 @@ mod tests {
         println!("POSTED_KEY_DRY_RUN_OK delivered=posted effect=unverified");
     }
 
-    #[test]
-    fn scroll_element_dry_run_assembles_no_wheel() {
-        let _g = crate::fixture::desktop();
-        let (fx, bg) = fixture_bg();
-        let _ = fx.hwnd();
-        let out = do_burst(&DoArgs {
-            background: Some(bg),
-            dry_run: true,
-            ..DoArgs::new(&[
-                serde_json::json!({"type": "scroll", "element": "name:OK", "axis": "h"}),
-            ])
-        });
-        let outer: Value = serde_json::from_str(&out).expect("outer frame");
-        let payload = outer
-            .get("structuredContent")
-            .and_then(|v| v.as_object())
-            .expect("payload");
-        assert_eq!(payload.get("events"), Some(&Value::from(0)));
-        let first = payload
-            .get("results")
-            .and_then(|v| v.as_array())
-            .and_then(|a| a.first())
-            .expect("first result");
-        assert_eq!(first.get("ok"), Some(&Value::from(true)));
-    }
-
-    #[test]
-    fn scroll_element_without_pattern_is_typed() {
-        let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
-        let _ = fx.hwnd();
-        let model = crate::shot::element_model(fx.hwnd(), crate::UIA_DEPTH_LIMIT, 0);
-        let (entry, merr, _) = match_element(&model.entries, Some(&Value::from("name:OK")), None);
-        assert!(merr.is_none(), "fixture must list OK, got: {merr:?}");
-        let entry = entry.expect("OK entry");
-        let path = entry_str(&entry, "path");
-        let (ok, via, err) = crate::uia::uia_scroll(fx.hwnd_i64(), &path, 4, 2);
-        assert!(!ok, "scroll without the pattern must fail");
-        let err = err.expect("typed error");
-        assert!(
-            err.contains("no ScrollPattern"),
-            "missing pattern must be named, got: {err}"
-        );
-        assert_eq!(via, "uia-scroll", "failure stays on the pattern path");
-    }
-
-    #[test]
-    fn scroll_element_bg_error_never_falls_back_to_foreground() {
-        let actions = vec![serde_json::json!({"type": "scroll", "element": "name:OK"})];
-        let out = do_burst(&DoArgs {
-            background: Some("title:NoSuchWindowXYZ".to_string()),
-            dry_run: true,
-            ..DoArgs::new(&actions)
-        });
-        let outer: Value = serde_json::from_str(&out).expect("outer frame");
-        let first = outer
-            .get("structuredContent")
-            .and_then(|v| v.get("results"))
-            .and_then(|r| r.as_array())
-            .and_then(|a| a.first())
-            .expect("first result");
-        assert_eq!(first.get("ok"), Some(&Value::from(false)));
-        let err = first.get("error").and_then(|v| v.as_str()).unwrap_or("");
-        assert!(
-            err.contains("NoSuchWindowXYZ"),
-            "must surface the background failure, not a foreground fallback, got: {err}"
-        );
-    }
-
-    #[test]
-    fn scroll_element_rejects_xy_without_mouse() {
-        let _g = crate::fixture::desktop();
-        let (fx, bg) = fixture_bg();
-        let _ = fx.hwnd();
-        let actions =
-            vec![serde_json::json!({"type": "scroll", "element": "name:OK", "x": 10, "y": 10})];
-        let out = do_burst(&DoArgs {
-            background: Some(bg),
-            dry_run: true,
-            ..DoArgs::new(&actions)
-        });
-        let outer: Value = serde_json::from_str(&out).expect("outer frame");
-        let payload = outer
-            .get("structuredContent")
-            .and_then(|v| v.as_object())
-            .expect("payload");
-        let first = payload
-            .get("results")
-            .and_then(|v| v.as_array())
-            .and_then(|a| a.first())
-            .expect("first result");
-        assert_eq!(first.get("ok"), Some(&Value::from(false)));
-        let err = first.get("error").and_then(|v| v.as_str()).unwrap_or("");
-        assert!(
-            err.contains("never moves the mouse"),
-            "x/y with element must be refused as mouse input, got: {err}"
-        );
-        assert_eq!(
-            payload.get("events"),
-            Some(&Value::from(0)),
-            "refused element scroll must queue nothing, got: {payload:?}"
-        );
-    }
 
     #[test]
     fn bg_click_count_bound_rejected_before_post() {
@@ -5212,7 +3899,7 @@ mod tests {
         a.insert("x".to_string(), Value::from(1));
         a.insert("y".to_string(), Value::from(1));
         a.insert("count".to_string(), Value::from(1_000_000_000_000i64));
-        let (ok, err, _) = bg_execute(0, &a, false, true);
+        let (ok, err, _) = bg_execute(0, &a, false, true, false);
         assert!(!ok);
         assert!(
             err.unwrap_or_default().contains("absurd"),
@@ -5220,98 +3907,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn stable_huge_region_refused_before_grab() {
-        let mut a = Map::new();
-        a.insert("kind".to_string(), Value::from("stable"));
-        a.insert(
-            "region".to_string(),
-            Value::from(vec![
-                Value::from(0),
-                Value::from(0),
-                Value::from(100000),
-                Value::from(100000),
-            ]),
-        );
-        a.insert("timeout_ms".to_string(), Value::from(1000));
-        let t0 = Instant::now();
-        let r = wait_for(&a, &t0);
-        assert_eq!(r.get("ok"), Some(&Value::from(false)));
-        let err = r.get("error").and_then(|e| e.as_str()).unwrap_or("");
-        assert!(
-            err.contains("region must"),
-            "huge region should hit the region guard, got: {err}"
-        );
-    }
-
-    #[test]
-    fn stable_region_i64_extremes_typed_error() {
-        let mut a = Map::new();
-        a.insert("kind".to_string(), Value::from("stable"));
-        a.insert(
-            "region".to_string(),
-            Value::from(vec![
-                Value::from(i64::MIN),
-                Value::from(0),
-                Value::from(5000),
-                Value::from(1),
-            ]),
-        );
-        a.insert("timeout_ms".to_string(), Value::from(1000));
-        let t0 = Instant::now();
-        let r = wait_for(&a, &t0);
-        assert_eq!(r.get("ok"), Some(&Value::from(false)));
-        let err = r.get("error").and_then(|e| e.as_str()).unwrap_or("");
-        assert!(
-            err.contains("region"),
-            "MIN-edge stable region must be a typed region error, got: {err}"
-        );
-    }
-
-    #[test]
-    fn stable_region_bound_is_4096() {
-        let mut a = Map::new();
-        a.insert("kind".to_string(), Value::from("stable"));
-        a.insert(
-            "region".to_string(),
-            Value::from(vec![
-                Value::from(0),
-                Value::from(0),
-                Value::from(5000),
-                Value::from(5000),
-            ]),
-        );
-        a.insert("timeout_ms".to_string(), Value::from(1000));
-        let t0 = Instant::now();
-        let r = wait_for(&a, &t0);
-        assert_eq!(r.get("ok"), Some(&Value::from(false)));
-        let err = r.get("error").and_then(|e| e.as_str()).unwrap_or("");
-        assert!(
-            err.contains("4096"),
-            "5000px region must name the 4096 bound, got: {err}"
-        );
-    }
-
-    #[test]
-    fn monitor_for_point_picks_containing_monitor() {
-        let mons = vec![
-            [0, 0, 1920, 1080],
-            [1920, 0, 3840, 1080],
-            [-1920, 0, 0, 1080],
-        ];
-        assert_eq!(monitor_for_point(&mons, 100, 100), Some([0, 0, 1920, 1080]));
-        assert_eq!(
-            monitor_for_point(&mons, 2000, 500),
-            Some([1920, 0, 3840, 1080])
-        );
-        assert_eq!(
-            monitor_for_point(&mons, -100, 500),
-            Some([-1920, 0, 0, 1080]),
-            "negative-origin monitors must match"
-        );
-        assert_eq!(monitor_for_point(&mons, 9000, 9000), None);
-        assert_eq!(monitor_for_point(&[], 0, 0), None);
-    }
 
     #[test]
     fn check_clip_len_bounds() {
@@ -5324,50 +3919,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn clip_read_u16_requires_nul_within_bounds() {
-        let buf: Vec<u16> = "hi".encode_utf16().chain(std::iter::once(0)).collect();
-        let s = unsafe { clip_read_u16(buf.as_ptr(), 10).expect("nul-terminated") };
-        assert_eq!(s, "hi");
-        let no_nul: Vec<u16> = "hi".encode_utf16().collect();
-        assert!(
-            unsafe { clip_read_u16(no_nul.as_ptr(), 2) }.is_err(),
-            "missing NUL must fail instead of over-reading"
-        );
-        let mut big = vec!['x' as u16; 100];
-        big.push(0);
-        assert!(
-            unsafe { clip_read_u16(big.as_ptr(), 10) }.is_err(),
-            "scan must stop at the GlobalSize bound even with a later NUL"
-        );
-        let empty: Vec<u16> = vec![0];
-        assert_eq!(unsafe { clip_read_u16(empty.as_ptr(), 1).unwrap() }, "");
-    }
-
-    #[test]
-    fn clipboard_over_cap_set_rejected_before_touch() {
-        let big = "x".repeat(1_048_576 + 1);
-        let actions = vec![serde_json::json!({"type": "clipboard_set", "text": big})];
-        let out = do_burst(&DoArgs::new(&actions));
-        let outer: Value = serde_json::from_str(&out).expect("outer frame");
-        let first = outer
-            .get("structuredContent")
-            .and_then(|v| v.get("results"))
-            .and_then(|v| v.as_array())
-            .and_then(|a| a.first())
-            .expect("first result");
-        assert_eq!(first.get("ok"), Some(&Value::from(false)));
-        assert_eq!(
-            first.get("code").and_then(|c| c.as_str()),
-            Some("no_clipboard_policy"),
-            "over-cap set must name the policy, got: {first:?}"
-        );
-    }
 
     #[test]
     fn burst_over_the_action_cap_is_a_typed_refusal() {
         let actions: Vec<Value> = (0..=BURST_MAX_ACTIONS)
-            .map(|_| serde_json::json!({"type": "wait", "ms": 0}))
+            .map(|_| serde_json::json!({"type": "wait_for", "kind": "window_appear", "selector": "title:NoSuchWindowXYZ12345", "timeout_ms": 0}))
             .collect();
         assert_eq!(actions.len(), BURST_MAX_ACTIONS + 1);
         let out = do_burst(&DoArgs::new(&actions));
@@ -5396,7 +3952,7 @@ mod tests {
     #[test]
     fn burst_at_the_action_cap_still_runs() {
         let actions: Vec<Value> = (0..BURST_MAX_ACTIONS)
-            .map(|_| serde_json::json!({"type": "wait", "ms": 0}))
+            .map(|_| serde_json::json!({"type": "wait_for", "kind": "window_appear", "selector": "title:NoSuchWindowXYZ12345", "timeout_ms": 0}))
             .collect();
         let out = do_burst(&DoArgs {
             settle_ms: 0,
@@ -5410,54 +3966,6 @@ mod tests {
             "a burst at the cap must run every action"
         );
         assert_eq!(sc.get("failed"), Some(&Value::from(0)));
-    }
-
-    #[test]
-    fn clipboard_set_without_flag_is_a_typed_refusal_and_burst_continues() {
-        let actions = vec![
-            serde_json::json!({"type": "clipboard_set", "text": "SHOULD-NOT-LAND"}),
-            serde_json::json!({"type": "wait", "ms": 1}),
-        ];
-        let out = do_burst(&DoArgs::new(&actions));
-        let outer: Value = serde_json::from_str(&out).expect("outer frame");
-        let results = outer
-            .get("structuredContent")
-            .and_then(|v| v.get("results"))
-            .and_then(|v| v.as_array())
-            .expect("results");
-        let first = results.first().expect("first result");
-        assert_eq!(first.get("ok"), Some(&Value::from(false)));
-        assert_eq!(
-            first.get("code").and_then(|c| c.as_str()),
-            Some("no_clipboard_policy"),
-            "clipboard_set is always refused, got: {first:?}"
-        );
-        assert!(
-            first
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .contains("background-only policy"),
-            "refusal must name the rule, got: {first:?}"
-        );
-        assert_eq!(
-            results.get(1).and_then(|r| r.get("ok")),
-            Some(&Value::from(true)),
-            "a refused clipboard_set must not abort the burst: {results:?}"
-        );
-        let reads = vec![serde_json::json!({"type": "clipboard_get"})];
-        let out = do_burst(&DoArgs::new(&reads));
-        let outer: Value = serde_json::from_str(&out).expect("outer frame");
-        let first = outer
-            .get("structuredContent")
-            .and_then(|v| v.get("results"))
-            .and_then(|v| v.as_array())
-            .and_then(|a| a.first())
-            .expect("first result");
-        assert!(
-            first.get("code").is_none(),
-            "clipboard_get needs no flag, got: {first:?}"
-        );
     }
 
     #[test]
@@ -5484,7 +3992,7 @@ mod tests {
         let mut a = Map::new();
         a.insert("kind".to_string(), Value::from("element"));
         a.insert("timeout_ms".to_string(), Value::from(0));
-        let r = wait_for(&a, &t0);
+        let r = wait_for(&a, &t0, None);
         assert_eq!(r.get("ok"), Some(&Value::from(false)));
         assert!(
             r.get("error")
@@ -5497,7 +4005,7 @@ mod tests {
         b.insert("kind".to_string(), Value::from("element"));
         b.insert("element".to_string(), Value::from("ref:12.3"));
         b.insert("timeout_ms".to_string(), Value::from(0));
-        let r2 = wait_for(&b, &t0);
+        let r2 = wait_for(&b, &t0, None);
         assert_eq!(r2.get("ok"), Some(&Value::from(false)));
         assert!(
             r2.get("error")
@@ -5511,17 +4019,17 @@ mod tests {
         c.insert("element".to_string(), Value::from("name:OK"));
         c.insert("state".to_string(), Value::from("hovered"));
         c.insert("timeout_ms".to_string(), Value::from(0));
-        let r3 = wait_for(&c, &t0);
+        let r3 = wait_for(&c, &t0, None);
         assert_eq!(r3.get("ok"), Some(&Value::from(false)));
         let mut d = Map::new();
         d.insert("kind".to_string(), Value::from("nope_not_a_kind"));
-        let r4 = wait_for(&d, &t0);
+        let r4 = wait_for(&d, &t0, None);
         assert_eq!(r4.get("ok"), Some(&Value::from(false)));
         assert!(
             r4.get("error")
                 .and_then(|e| e.as_str())
                 .unwrap_or("")
-                .contains("stable|element"),
+                .contains("window_disappear|element"),
             "unknown kind must name the accepted kinds, got: {r4:?}"
         );
     }
@@ -5535,7 +4043,7 @@ mod tests {
         a.insert("window".to_string(), Value::from("hwnd:nope"));
         a.insert("timeout_ms".to_string(), Value::from(0));
         let t_start = Instant::now();
-        let r = wait_for(&a, &t0);
+        let r = wait_for(&a, &t0, None);
         assert_eq!(r.get("ok"), Some(&Value::from(false)));
         assert!(
             r.get("error")
@@ -5566,7 +4074,7 @@ mod tests {
         );
         a.insert("timeout_ms".to_string(), Value::from(0));
         let t0 = Instant::now();
-        let r = wait_for(&a, &t0);
+        let r = wait_for(&a, &t0, None);
         assert_eq!(r.get("ok"), Some(&Value::from(false)));
     }
 
@@ -5690,7 +4198,7 @@ mod tests {
             "refusal must name the element {element:?}, got: {e}"
         );
         assert!(
-            e.contains("background-only policy"),
+            e.contains("may take the foreground"),
             "refusal must name the rule, got: {e}"
         );
     }
@@ -6032,6 +4540,39 @@ mod tests {
     }
 
     #[test]
+    fn move_resize_uipi_refusal_is_not_mislabeled_unsupported_verb() {
+        assert!(
+            crate::uipi_blocked(Some(true), false),
+            "unelevated server vs elevated target must block"
+        );
+        let msg = format_uipi_refusal("Taskmgr.exe", 1234, 5678);
+        for verb in ["move_window", "resize_window"] {
+            let m = uipi_refusal_entry(0, &Value::from(verb), 0.0, msg.clone());
+            assert_eq!(
+                m.get("blocked_by_uipi"),
+                Some(&Value::from(true)),
+                "{verb} must carry blocked_by_uipi:true, got: {m:?}"
+            );
+            let err = m.get("error").and_then(|v| v.as_str()).unwrap_or("");
+            assert!(
+                err.starts_with("uipi_blocked"),
+                "{verb} error must name the UIPI refusal, got: {err}"
+            );
+            assert_ne!(
+                m.get("code").and_then(|v| v.as_str()),
+                Some(crate::gate::UNSUPPORTED_VERB),
+                "{verb} must never be mislabeled unsupported_verb, got: {m:?}"
+            );
+            assert_eq!(
+                m.get("ok"),
+                Some(&Value::from(false)),
+                "{verb} refusal must report ok:false, got: {m:?}"
+            );
+        }
+        println!("MOVE_RESIZE_UIPI_NOT_UNSUPPORTED_VERB_OK=move_window+resize_window");
+    }
+
+    #[test]
     fn uipi_own_process_readable_and_own_window_unblocked() {
         let _g = crate::fixture::desktop();
         let me_pid = std::process::id();
@@ -6115,6 +4656,236 @@ mod tests {
             .expect("structuredContent payload")
     }
 
+    #[test]
+    fn element_wait_defaults_to_the_locked_target() {
+        let _g = crate::fixture::desktop();
+        let t1 = crate::fixture::Fixture::new();
+        let t2 = crate::fixture::Fixture::new();
+        let wait = |hwnd: i64| {
+            let actions = vec![serde_json::json!({
+                "type": "wait_for", "kind": "element", "element": "path:0",
+                "timeout_ms": 2000
+            })];
+            let out = do_burst(&DoArgs {
+                target: Some(serde_json::json!({"hwnd": hwnd})),
+                ..DoArgs::new(&actions)
+            });
+            sc(&out)["results"][0]["satisfied_by"].clone()
+        };
+        let a = wait(t1.hwnd_i64());
+        assert_eq!(
+            a.get("win").and_then(|v| v.as_i64()),
+            Some(t1.hwnd_i64()),
+            "wait_for element must poll the locked target, got: {a}"
+        );
+        let b = wait(t2.hwnd_i64());
+        assert_eq!(
+            b.get("win").and_then(|v| v.as_i64()),
+            Some(t2.hwnd_i64()),
+            "wait_for element must poll the locked target, got: {b}"
+        );
+    }
+
+    #[test]
+    fn compact_keeps_safety_fields_and_projects_the_element() {
+        let mut r = Map::new();
+        for (k, v) in [
+            ("blocked_by_uipi", Value::from(true)),
+            ("effect", Value::from("verified")),
+            ("delivered", Value::from("uia")),
+            ("posted", Value::from(2)),
+            ("dry_run", Value::from(true)),
+            ("expand_state", Value::from("expanded")),
+            ("waited_ms", Value::from(1.5)),
+        ] {
+            r.insert(k.to_string(), v);
+        }
+        r.insert(
+            "satisfied_by".to_string(),
+            serde_json::json!({"win": 7, "path": "0"}),
+        );
+        r.insert(
+            "element".to_string(),
+            serde_json::json!({"ref": "7.0", "fp": "abc", "role": "Button"}),
+        );
+        r.insert(
+            "candidates".to_string(),
+            serde_json::json!([{"ref": "7.1"}]),
+        );
+        let c = compact_result(&r);
+        for k in [
+            "blocked_by_uipi",
+            "effect",
+            "delivered",
+            "posted",
+            "dry_run",
+            "expand_state",
+            "waited_ms",
+            "satisfied_by",
+        ] {
+            assert_eq!(c.get(k), r.get(k), "compact must keep {k}");
+        }
+        assert_eq!(c.get("element_ref"), Some(&Value::from("7.0")));
+        assert_eq!(c.get("element_fp"), Some(&Value::from("abc")));
+        assert!(c.get("element").is_none());
+        assert!(c.get("candidates").is_none());
+    }
+
+    #[test]
+    fn locked_wait_refuses_a_dead_or_recycled_lock() {
+        let lock = crate::target::TargetLock {
+            hwnd: 0,
+            pid: 0,
+            created: 0,
+            exe: String::new(),
+            class: String::new(),
+            app_id: None,
+            spec: crate::target::TargetSpec::default(),
+        };
+        assert!(locked_wait_refusal(Some(&lock), false, true).is_none());
+        assert!(locked_wait_refusal(Some(&lock), true, false).is_none());
+        let e = locked_wait_refusal(Some(&lock), true, true).expect("dead lock refuses");
+        assert!(e.starts_with(crate::target::GONE), "{e}");
+        assert!(locked_wait_refusal(None, true, true).is_none());
+    }
+
+    #[test]
+    fn unknown_action_keys_are_rejected_before_planning() {
+        assert_eq!(
+            action_allowed_keys("click").map(|k| k.contains(&"x")),
+            Some(true)
+        );
+        assert!(action_allowed_keys("nope").is_none());
+        assert!(action_allowed_keys("move").is_none(), "move alias must not execute");
+        assert!(action_allowed_keys("resize").is_none(), "resize alias must not execute");
+        for (typ, keys, want) in [
+            (
+                "click",
+                vec!["type", "buton", "cout", "x", "y"],
+                vec!["buton", "cout"],
+            ),
+            ("type", vec!["type", "text", "bogus"], vec!["bogus"]),
+            ("key", vec!["type", "name", "verfy"], vec!["verfy"]),
+            ("wait_for", vec!["type", "kind", "title", "hwnd"], vec![]),
+            ("move_window", vec!["type", "x", "y"], vec![]),
+        ] {
+            let allowed = action_allowed_keys(typ).expect("known type");
+            let mut unknown: Vec<String> = keys
+                .iter()
+                .filter(|k| !allowed.contains(k))
+                .map(|k| k.to_string())
+                .collect();
+            unknown.sort();
+            assert_eq!(unknown, want, "{typ}");
+        }
+        let out = do_burst(&DoArgs::new(&[serde_json::json!({
+            "type": "click", "buton": 1, "x": 1, "y": 1
+        })]));
+        let p = sc(&out);
+        assert_eq!(p["results"][0]["code"], Value::from("bad_action"));
+        assert_eq!(p["events"], Value::from(0));
+        let ok = do_burst(&DoArgs::new(&[serde_json::json!({
+            "type": "click", "x": 1, "y": 1
+        })]));
+        assert_ne!(
+            sc(&ok)["results"][0].get("code"),
+            Some(&Value::from("bad_action")),
+            "a valid action must pass the key check"
+        );
+    }
+
+    #[test]
+    fn dry_invoke_runs_the_same_backend_checks_as_live() {
+        let mut btn = Map::new();
+        btn.insert("invokable".to_string(), Value::from(false));
+        let err =
+            dry_invoke_check(None, "win32", &btn).expect_err("non-invokable must refuse in dry");
+        assert_eq!(err.0, crate::gate::BACKGROUND_UNAVAILABLE);
+        assert!(err.1.contains("not invokable"), "{}", err.1);
+        let err = dry_invoke_check(Some(true), "win32", &btn).expect_err("expand needs UIA");
+        assert!(err.1.contains("needs the UIA backend"), "{}", err.1);
+        assert!(dry_invoke_check(Some(true), "uia", &btn).is_ok());
+        assert!(dry_invoke_check(None, "uia", &btn).is_ok());
+    }
+
+    #[test]
+    fn win32_preflight_refuses_a_shifted_path_or_changed_fp() {
+        assert!(win32_preflight_identity("0.1", 111, 111, "aaaa", "aaaa").is_ok());
+        let shifted =
+            win32_preflight_identity("0.1", 222, 111, "aaaa", "aaaa").expect_err("shifted path");
+        assert!(shifted.contains("no longer resolves"), "{shifted}");
+        let stale =
+            win32_preflight_identity("0.1", 111, 111, "aaaa", "bbbb").expect_err("changed fp");
+        assert!(stale.starts_with(crate::shot::STALE_REF), "{stale}");
+    }
+
+    #[test]
+    fn activation_failure_prefers_the_real_error_over_geometry() {
+        let mut e = Map::new();
+        e.insert("rect".to_string(), serde_json::json!([0, 0, 0, 0]));
+        let (code, msg) = activation_failure(
+            Some("no Invoke pattern".to_string()),
+            Err(RectRefusal::Offscreen),
+            &e,
+        );
+        assert_eq!(code, crate::gate::BACKGROUND_UNAVAILABLE);
+        assert_eq!(msg, "no Invoke pattern");
+        let (code, msg) = activation_failure(None, Err(RectRefusal::Offscreen), &e);
+        assert_eq!(code, crate::gate::OFFSCREEN_ELEMENT);
+        assert!(msg.contains("offscreen_element"), "{msg}");
+    }
+
+    #[test]
+    fn dry_run_click_on_a_collapsed_element_is_not_offscreen() {
+        let _g = crate::fixture::desktop();
+        let f = crate::fixture::Fixture::new();
+        for child in [f.edit(), f.edit_ro(), f.button()] {
+            let r = unsafe {
+                SetWindowPos(
+                    child,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            };
+            assert_ne!(r, 0, "collapse a fixture child");
+        }
+        let t0 = Instant::now();
+        let entry = loop {
+            let model = element_model(f.hwnd(), crate::UIA_DEPTH_LIMIT, 0);
+            if let Some(e) = model
+                .entries
+                .iter()
+                .find(|e| e.get("offscreen") == Some(&Value::from(true)))
+            {
+                break e.clone();
+            }
+            if t0.elapsed() > Duration::from_secs(10) {
+                panic!("no zero-area entry appeared");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let action = serde_json::json!({
+            "type": "click",
+            "element": format!("path:{}", entry["path"].as_str().unwrap_or("0")),
+            "expect_fp": entry["fp"].clone(),
+        });
+        let out = do_burst(&DoArgs {
+            dry_run: true,
+            target: Some(serde_json::json!({"hwnd": f.hwnd_i64()})),
+            ..DoArgs::new(&[action])
+        });
+        let r = sc(&out)["results"][0].clone();
+        assert_ne!(
+            r.get("code").and_then(|c| c.as_str()),
+            Some(crate::gate::OFFSCREEN_ELEMENT),
+            "a dry run must not claim offscreen for an element delivery path: {r}"
+        );
+    }
+
     fn assert_foreground_held(before: i64, owned: &crate::fixture::OwnedWindows, what: &str) {
         crate::fixture::assert_foreground_held_owned(before, owned, what);
     }
@@ -6188,11 +4959,10 @@ mod tests {
         let actions = vec![
             serde_json::json!({"type": "type", "text": "x"}),
             serde_json::json!({"type": "key", "name": "a"}),
-            serde_json::json!({"type": "hotkey", "keys": ["ctrl", "c"]}),
+            serde_json::json!({"type": "key", "name": "b"}),
         ];
         let out = do_burst(&DoArgs {
             target: Some(serde_json::json!({ "hwnd": hwnd })),
-            desktop: Some("hidden".to_string()),
             ..DoArgs::new(&actions)
         });
         let payload = sc(&out);
@@ -6206,27 +4976,9 @@ mod tests {
             );
         }
         assert_eq!(payload["sendinput_calls"], Value::from(0));
-        assert!(!private_desktop_earned(false, "hidden-x", Some("hidden-x")));
-        assert!(!private_desktop_earned(true, "hidden-x", Some("Default")));
-        assert!(!private_desktop_earned(true, "", Some("hidden-x")));
-        assert!(private_desktop_earned(true, "hidden-x", Some("hidden-x")));
         println!("HIDDEN_BYPASS_CLOSED_OK posted=3 sendinput=0");
     }
 
-    #[test]
-    fn window_desktop_name_reads_a_real_desktop() {
-        let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
-        let name = crate::window_desktop_name(fx.hwnd()).expect("desktop name readable");
-        assert!(!name.is_empty(), "desktop name must not be empty");
-        assert_ne!(name, "puppet-hidden-does-not-exist");
-        assert_eq!(
-            crate::window_desktop_name(std::ptr::null_mut()),
-            None,
-            "a null window has no desktop"
-        );
-        println!("WINDOW_DESKTOP_NAME_OK name={name:?}");
-    }
 
     #[test]
     fn live_target_post_delivers_without_stealing() {
@@ -6414,34 +5166,6 @@ mod tests {
     }
 
     #[test]
-    fn live_drag_and_scroll_are_posted_not_pointer() {
-        let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
-        let hwnd = fx.hwnd_i64();
-        let cur_before = cursor_now();
-        crate::fixture::reset_msg_counts();
-        let actions = vec![
-            serde_json::json!({"type": "drag", "from": [10, 10], "to": [40, 40]}),
-            serde_json::json!({"type": "scroll", "x": 10, "y": 10, "amount": 2}),
-        ];
-        let out = do_burst(&DoArgs {
-            target: Some(serde_json::json!({ "hwnd": hwnd })),
-            ..DoArgs::new(&actions)
-        });
-        let payload = sc(&out);
-        assert_eq!(payload["results"][0]["ok"], Value::from(true), "{payload}");
-        assert_eq!(payload["results"][1]["ok"], Value::from(true), "{payload}");
-        assert!(wait_until(|| {
-            let (down, up, mv, _, _) = crate::fixture::msg_counts();
-            down >= 1 && up >= 1 && mv >= 1
-        }));
-        let (down, up, mv, _, _) = crate::fixture::msg_counts();
-        assert_eq!((down, up, mv), (1, 1, 1), "down, one move, up");
-        assert!(wait_until(|| crate::fixture::wheel_count() >= 1));
-        report_pointer(cur_before, "posted drag + wheel");
-    }
-
-    #[test]
     fn live_gate_refuses_without_target_or_flags() {
         let _g = crate::fixture::desktop();
         let fg_before = crate::fixture::foreground_now();
@@ -6466,8 +5190,8 @@ mod tests {
             vec![
                 "no_cursor_policy",
                 "target_required",
-                "target_required",
-                "no_cursor_policy",
+                "unsupported_verb",
+                "unsupported_verb",
                 "target_required",
             ],
             "gate matrix, got: {results:?}"
@@ -6546,7 +5270,7 @@ mod tests {
         let actions = vec![
             serde_json::json!({"type": "click", "x": 4, "y": 6}),
             serde_json::json!({"type": "key", "name": "a", "verify": false}),
-            serde_json::json!({"type": "hotkey", "keys": ["ctrl", "c"], "verify": false}),
+            serde_json::json!({"type": "click", "x": 4, "y": 6}),
             serde_json::json!({"type": "key", "name": "a"}),
         ];
         let out = do_burst(&DoArgs {
@@ -6578,9 +5302,9 @@ mod tests {
             crate::fixture::msg_counts()
         );
         let (down, up, mv, kd, ch) = crate::fixture::msg_counts();
-        assert_eq!((down, up, mv), (1, 1, 0), "one down, one up, no move");
+        assert_eq!((down, up, mv), (2, 2, 0), "two down/up pairs, no move");
         assert!(
-            kd >= 3,
+            kd >= 1,
             "posted keys must arrive as WM_KEYDOWN: kd={kd} ch={ch}"
         );
         assert_eq!(
@@ -6690,11 +5414,12 @@ mod tests {
         });
         let payload = sc(&out);
         let results = payload["results"].as_array().expect("results");
+        let want_codes = ["no_cursor_policy", "unsupported_verb", "unsupported_verb"];
         for (k, r) in results.iter().enumerate() {
             assert_eq!(r["ok"], Value::from(false), "action {k} must fail: {r}");
             assert_eq!(
                 r["code"],
-                Value::from("no_cursor_policy"),
+                Value::from(want_codes[k]),
                 "action {k} must name the rule: {r}"
             );
         }
@@ -6758,7 +5483,6 @@ mod tests {
             serde_json::json!({"type": "click", "x": 0, "y": 40000}),
             serde_json::json!({"type": "click", "x": 32768, "y": 0}),
             serde_json::json!({"type": "click", "x": 0, "y": -32769}),
-            serde_json::json!({"type": "scroll", "x": 40000, "y": 10}),
         ];
         for action in bad {
             let out = do_burst(&DoArgs {

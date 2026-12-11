@@ -1,6 +1,6 @@
-# puppet guide
+# Puppet Flash guide
 
-Depth for the seven tools: how a call is provisioned and locked, every option, every
+Depth for the four tools: how a call is provisioned and locked, every option, every
 argument and return shape, the `do` burst, and what the desktop refuses to give up.
 
 For install, see [the README](../README.md).
@@ -10,31 +10,35 @@ For install, see [the README](../README.md).
 ### Provisioning model
 
 `puppet-mcp` on npm is a dependency-free Node launcher plus a pinned manifest
-(`npm/engine-manifest.json`) — the published package holds **no server bytes**. On the
+(`npm/engine-manifest.json`) and the runtime zip bundled under `bin/`: npm is the
+release, and a normal first run needs no download and no release page. On the
 first serve run (no args) the launcher:
 
 1. Refuses any platform except Windows x86_64 (override for diagnostics only:
    `PUPPET_MCP_ALLOW_NON_WINDOWS=1`).
 2. Resolves the engine cache directory,
    `%LOCALAPPDATA%\puppet\engine\<serverVersion>-<bundleSha8>\`.
-3. Downloads **only** `runtime.archive` from the tagged GitHub Release and verifies its
-   size and sha256 **before and after** extraction, then verifies the extracted
-   `puppet.exe` against the manifest hash.
+3. Provisions `runtime.archive` in this order: an explicit local-bundle override
+   (diagnostics only), then the zip bundled in the tarball (the normal path),
+   then — only for older published versions whose tarball carried no bundle —
+   the manifest-pinned URL on the tagged GitHub Release. Every source is
+   verified by size and sha256 **before** extraction, and the extracted
+   `puppet.exe` is verified against the manifest hash.
 4. Spawns the server with stdio passthrough. All launcher chatter goes to stderr; stdout
    belongs to the MCP channel.
 
 Later runs reuse the cache and re-verify it every time. A version mismatch between the
-launcher, the manifest and the cached engine leaf fails closed **before** any download or
-spawn — a stale cache path (for example via an override) is refused, never run. A
-mismatched hash writes nothing.
+launcher, the manifest and the cached engine leaf fails closed **before** any
+provisioning or spawn — a stale cache path (for example via an override) is refused, never
+run. A mismatched hash writes nothing.
 
-A pin is installable only while its GitHub release exists. `@latest` is the
-supported install; a pin is a reproducibility aid, not a long-term address. There is no
-fully offline fresh install — the first serve run still downloads.
+`@latest` is the supported install; a pin is a reproducibility aid, not a long-term
+address. A fresh install from a bundled tarball works fully offline; only an older
+tarball without a bundled zip downloads, from its manifest-pinned URL.
 
 ### The target lock
 
-Every acting tool (`screenshot`, `window`, `do`, `elements`) accepts one `target`
+Every acting tool (`screenshot`, `do`, `elements`) accepts one `target`
 selector and resolves **exactly one** window for the call:
 
 ```json
@@ -65,25 +69,21 @@ owner is playing a fullscreen game, so puppet works purely in the background
 or says it cannot. There is **no escalation path**: `SendInput` is never
 called, `SetCursorPos` / `SetForegroundWindow` / `BringWindowToTop` /
 `mouse_event` have zero call sites anywhere (pinned by a source scan in
-`tests/no_steal.rs`), and the schemas keep `allow_foreground` /
-`allow_cursor` / `allow_clipboard` only so old callers get a typed refusal
-instead of an "unexpected keyword" error.
+`tests/no_steal.rs`), and the schemas carry no escalation flags at all.
 
 | Verb | Result |
 | --- | --- |
-| `invoke`, `toggle`, expand/collapse, `scroll` with `element`, `click`/`down`/`up`/`drag`/`scroll` with coords on a locked target | posted (`PostMessage`) or UIA pattern |
-| plain `type`, `key`, `hotkey` on a locked target | posted `WM_CHAR` / `WM_KEYDOWN` / `WM_SYSKEYDOWN` (verified by default, see below) |
-| `delivery:"sendinput"` or any call with `allow_foreground:true` | refused with `no_foreground_policy`, never acted on |
-| `move`, or any click/drag/scroll that needs a real cursor | refused with `no_cursor_policy` |
-| `focus_window`, `window` `action:"focus"`, `window` `action:"maximize"` | refused with `no_foreground_policy` (focusing IS taking the foreground; maximizing covers a monitor) |
-| `clipboard_set` | refused with `no_clipboard_policy` (`clipboard_get` stays — reading cannot disturb) |
+| `invoke` on an element, `click` with coords on a locked target | posted (`PostMessage`) or UIA pattern |
+| plain `type`, `key` on a locked target | posted `WM_CHAR` / `WM_KEYDOWN` / `WM_SYSKEYDOWN` (verified by default, see below) |
+| `move_window` / `resize_window` on a locked target | `SetWindowPos` with `SWP_NOACTIVATE`, never activating or raising |
+| any removed verb (`drag`, `scroll`, `hotkey`, `focus_window`, clipboard, `wait`) | refused with `unsupported_verb`, never acted on |
+| click with coords and no locked target | refused with `no_cursor_policy` |
 | `type` with an element, `set_value` | refused with `background_unavailable` naming the control (their UIA provider may take the foreground) |
 
 Without a locked target, keyboard verbs refuse with `target_required` — the
 foreground is never an option. Every refusal happens **before anything is
-sent**, under `dry_run` too. `window` `move`/`resize`/`minimize`/`restore`/
-`topmost`/`close` use `SWP_NOACTIVATE`, `SW_SHOWMINNOACTIVE`,
-`SW_SHOWNOACTIVATE` or `WM_CLOSE` and never activate or raise.
+sent**, under `dry_run` too. `move_window`/`resize_window` use
+`SWP_NOACTIVATE` and never activate or raise.
 
 The guarantee is structural, not a promise: there is no injection API to
 reach, and `tests/no_steal.rs` proves the symbols appear nowhere. Every
@@ -95,8 +95,8 @@ that is telemetry, not the guarantee.
 
 Under a target, `x`/`y` are **client-area physical pixels** (`GetClientRect` space, origin
 at the client top-left); the server is per-monitor DPI aware, so client pixels are device
-pixels on every monitor. Without a target (the gated foreground path) `x`/`y` stay
-virtual-desktop screen pixels. Window and element rects stay in screen pixels. Posted
+pixels on every monitor. `move_window` and `resize_window` are the exception: they pass
+screen pixels straight to `SetWindowPos`. Window and element rects stay in screen pixels. Posted
 message coordinates are signed 16-bit, so anything outside `-32768..32767` is refused with
 `bad_coordinates` before a message is posted — never silently truncated to a wrong point.
 
@@ -104,16 +104,14 @@ message coordinates are signed 16-bit, so anything outside `-32768..32767` is re
 
 | Limit | Value |
 | --- | --- |
-| Screenshot edge | 8192 px (`bad_region` past it) |
-| `wait_for` `stable` region edge | 4096 px |
+| Screenshot long edge | 800 px by default, hard cap 1280 px |
 | `elements` entries per page | 200 |
 | Element `text` (detail) | 4000 chars, `text_truncated` flag |
-| Clipboard text | 1 048 576 chars, typed failure past it |
 | Tool calls in flight | 8 (`-32603 Server busy` past that) |
 | `elements` walk depth | 1..32, default 8 |
 
-Concurrency: 4 workers; only the mutating tools (`do`, `window`) serialize on a shared
-input lock, so a `screenshot` can run while a `do` `wait` sleeps. Long sleeps never block
+Concurrency: 4 workers; only the mutating tool (`do`) serializes on a shared
+input lock, so a `screenshot` can run while a `do` action waits. Long sleeps never block
 `ping`, `initialize`, `tools/list` or a cancellation. Past 8 calls in flight the next one
 gets `-32603 Server busy` immediately — it is refused, not queued.
 
@@ -141,11 +139,10 @@ gets `-32603 Server busy` immediately — it is refused, not queued.
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `PUPPET_ENGINE_CACHE` | `%LOCALAPPDATA%\puppet\engine\<serverVersion>-<bundleSha8>` | Absolute directory for the engine cache. A value that already names an engine leaf (`<semver>-<sha8>`) is used as-is, so a stale pin is refused by the version gate instead of being provisioned past. |
-| `PUPPET_ENGINE_BUNDLE` | unset | Names a local zip to verify and extract instead of downloading. Pre-publish diagnostics only — size and sha256 are still checked. |
+| `PUPPET_ENGINE_BUNDLE` | unset | Names a local zip to verify and extract ahead of the zip bundled in the tarball (the normal path, which precedes any download). Pre-publish diagnostics only — size and sha256 are still checked. |
 | `PUPPET_MCP_ALLOW_NON_WINDOWS` | unset | `1` bypasses the Windows-only **launcher** gate for diagnostics. The server still runs on Windows x64 only. |
 | `LOCALAPPDATA` | set by Windows | Cache root. Unset means the cache directory cannot resolve and the launcher fails with a fixable message. |
-| `PUPPET_LIVE_DESKTOP` | unset | `1` enables the live-gated integration tests (`hidden_desktop`, `clipboard`, `timeout_bound`, and the live halves of the element tests). Development only; the suite skips them cleanly without it. |
-| `PUPPET_LIVE_VISIBLE` | unset | `1` also runs the one test that maximizes a real window (`src/winop.rs`); it is a separate opt-in so a headed box is never flashed. Development only. |
+| `PUPPET_LIVE_DESKTOP` | unset | `1` enables the live-gated integration tests (`timeout_bound`, and the live halves of the element tests). Development only; the suite skips them cleanly without it. |
 | `PUPPET_UIA_TIMEOUT_MS` | `5000` | Deadline for one bounded UIA operation (`elements` walk, `invoke`/`set_value` activation). Clamped to `50..120000`. Exceeding it returns `uia_timeout`. |
 | `PUPPET_CAPTURE_TIMEOUT_MS` | `10000` | Deadline for one `PrintWindow` capture. Clamped to `50..120000`. Exceeding it returns `capture_timeout`. |
 
@@ -159,32 +156,34 @@ Tool-level defaults live with each tool below.
 
 ## Every tool
 
-All seven are declared in `src/schemas.rs` with a real `outputSchema`; the tool descriptions
+All four are declared in `src/schemas.rs` with a real `outputSchema`; the tool descriptions
 are the contract.
 
 ### `screenshot`
 
-Capture for a vision model. Read-only: never activates, raises, restores or moves the
-pointer.
+Capture for a vision model. Never activates, raises, restores or moves the pointer.
+It is still annotated non-read-only and destructive-capable: with `out` it writes a file.
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `target` | `null` | Selector object or string; wins over `window`. |
-| `display` | `-1` | `-1` whole virtual desktop, `0..N` one monitor (out of range → `bad_display`). |
-| `window` | `null` | Selector for a side-effect-free window capture; wins over `display`. |
+| `window` | `null` | Selector for a side-effect-free window capture. |
 | `region` | `null` | `[left,top,right,bottom]` in virtual-desktop px, applied after the window crop. |
-| `max_px` | `1280` | Long-edge clamp, aspect-preserving, never upscales; `null` returns native pixels (max 8192). |
-| `fmt` | `"png"` | `png`, `jpeg` (`jpg` is an alias). Lossless by default; JPEG is an explicit request. |
+| `max_px` | `800` | Long-edge clamp, aspect-preserving, never upscales; hard cap 1280. Omitted means 800; an explicit `null` means the 1280 cap. |
+| `fmt` | `"jpeg"` | `jpeg` by default (`jpg` is an alias), or explicit `png`. |
 | `quality` | `80` | JPEG quality 1..100; PNG ignores it (a `quality` sent with `png` warns `quality_ignored`). |
 | `grid` | `false` | Overlay a light 128 px lattice. |
 | `allow_crop_fallback` | `false` | Permit a foreground-only desktop crop to `dwm_rect` when `PrintWindow` refuses. |
-| `elements` | `false` | Append a third content block with the element model. |
-| `out` | `null` | Absolute path: also write the exact returned bytes to disk (parent dirs created) and add `out:{path,bytes,fmt}` to the payload. |
+| `out` | `null` | Absolute path only (a relative path refuses with `bad_out`): also write the exact returned bytes to disk (parent dirs created) and add `out:{path,bytes,fmt}` to the payload. An existing file is refused with `bad_out` and left byte-identical unless `overwrite` is set. |
+| `overwrite` | `false` | Permit `out` to replace an existing file. Without it the write refuses before truncating anything. |
+| `element` | `null` | Element path (or `ref` from `elements`): crop the window capture to that control. Cannot be combined with `region`. |
+| `expect_fp` | `null` | Fingerprint the caller verified: a mismatch refuses with `stale_ref` and no image. |
 
-**Returns** `[image, coordinate_map_json]`, plus the element block when `elements=true`.
+**Returns** `[image, coordinate_map_json]`.
 The map carries `source{x,y,w,h,kind}`, `scale`, `monitors{count,origin,virtual,rects}`,
-`cursor`, `window`, `capture`, `formula`, `foregroundUnchanged`, `cursorUnchanged`, and
-`warnings` only when the server altered a request (`quality_clamped`, `quality_ignored`).
+`cursor`, `window`, `capture`, `formula`, `foregroundUnchanged`, `cursorUnchanged`,
+`element` when an element crop was requested, and `warnings` only when the server altered
+a request (`quality_clamped`, `quality_ignored`).
 `capture.blank_check{max_channel,verdict,threshold}` is the blank-frame measurement:
 full-frame only (`max channel < 8`), never partial or stale. Map
 image pixels back with:
@@ -193,55 +192,32 @@ image pixels back with:
 screen_x = source.x + round((img_x + 0.5) * source.w / image.w)   // same for y
 ```
 
-`monitors.rects` is per monitor in the same `[l,t,r,b]` shape `cursor.screens` uses.
+`monitors.rects` is per monitor in `[l,t,r,b]` shape.
 For window captures `source.x/y` equal the `dwm_rect` origin and `source.kind` is
 `"window"`. If the window moves while it is being captured, the map reports the
 POST-capture origin and `capture.moved_during_capture:true` (a pure translation is
 recaptured once and the second result is returned) — a stale origin is never presented
-as current. With `elements=true` plus `display`/`region`, the element block still
-describes the FOREGROUND window (not the captured image), and the map names it in
-`elements_window{hwnd,exe,title}`. That handle is sampled once at call start, so
-the name and the block it describes always agree.
+as current. Element listings come from the `elements` tool; a screenshot can crop to one
+element but never lists them. With `element`, the capture is the locked window and
+the returned image is the control rectangle clamped to the capture. `element`
+accepts the `path` field, the full `ref` (`<hwnd>.<path>`) or `path:<path>`.
+The map gains `element{path,fp,expect_fp,fp_matched,backend,role,name,auto_id,invokable,rect}`
+and `source.kind` is `"element"`. A missing control or a fingerprint mismatch is
+refused with `stale_ref`; a control with no area or no overlap of the capture is
+refused with `offscreen_element`. Both refusals carry no image. If the target window
+moves between the capture and the element read, the call refuses with
+`capture_unavailable` instead of returning a mis-cropped image. Two limits remain:
+a control that moves *inside* the window between the element read and the crop can
+still be mis-cropped (the window-frame checks cannot see an internal layout shift),
+and `expect_fp` here is advisory identity only — it hashes role, name, auto_id and
+invokable, never the rect, and omitting it still returns the crop with
+`fp_matched: null`.
 
 Errors are `["error: <code>: <detail>"]` with
-`bad_display|bad_region|bad_window|ambiguous_window|empty_crop|capture_failed|ambiguous_target|target_gone|window_minimized|capture_unavailable|bad_out`.
+`bad_region|bad_window|empty_crop|capture_failed|ambiguous_target|bad_target|target_gone|window_minimized|capture_unavailable|bad_out|bad_fmt|stale_ref|offscreen_element|cancelled`.
 
 ```json
 { "target": { "titleContains": "Untitled - Notepad" }, "max_px": 1280 }
-```
-
-### `diff`
-
-Pixel diff for "only the intended pixels changed": compare two captures and
-report exactly which pixels moved. Read-only: no activation, no input. Errors
-never raise.
-
-| Argument | Default | Meaning |
-| --- | --- | --- |
-| `base` | required | `{path:"<png>"}` (absolute .png path, decoded as-is) or a capture target (`{target\|window, display, region}` with the screenshot selector grammar; captured side-effect-free at native pixels). |
-| `next` | required | Same shape as `base`. |
-| `threshold` | `0` | Per-channel tolerance 0..255; only tolerance there is. |
-| `max_px` | `1280` | Long-edge clamp for the returned diff image, aspect-preserving, never upscaling. |
-| `out` | `null` | Absolute path: write the diff PNG to disk (parent dirs created). |
-| `bbox` | `true` | Toggle the union box of changed pixels. |
-| `mask` | `null` | `[[left,top,right,bottom],…]` in native operand pixels: masked pixels leave `changed`, `total`, `ratio` and `bbox`, and are counted in `masked_px`. Overlapping rects union; a rect outside the frame is `bad_region`. |
-
-Both sides must land on the SAME pixel dimensions: a mismatch is a typed
-`size_mismatch` naming both sizes, never a silent scale.
-
-**Returns** `{changed,total,ratio,bbox:[x,y,w,h]|null,identical,base:{w,h},next:{w,h},threshold,masked_px,bbox_space,image?,scale?,base_source?,next_source?,diff_out?}`.
-`changed`, `total` (the unmasked total), `ratio` and `bbox` are NATIVE operand pixels
-(`bbox_space:"native"`); `image{w,h,format,quality}` and `scale` describe the returned
-bytes and are absent when no image returns. A native box maps onto the image with
-`img_x = floor(bbox.x * scale)`; a live operand's `base_source`/`next_source` is the
-`{x,y,w,h,kind}` its capture reported (`screen_x = base_source.x + bbox.x`), and a
-`{path}` operand reports `null` because it has no origin.
-When anything changed, a second content block carries the diff image (changed
-pixels solid red over a dimmed greyscale copy of `base`, masked pixels never red);
-when identical there is no image block and `bbox` is `null`.
-
-```json
-{ "base": {"path": "C:/captures/before.png"}, "next": {"path": "C:/captures/after.png"} }
 ```
 
 ### `list_windows`
@@ -250,41 +226,8 @@ Read-only. No positional arguments; nothing is touched.
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `include_app_ids` | `false` | Add `appId` per window from the AppUserModelID property store (a string, or `null` when absent). Opt-in because that read is a per-window COM call. |
 
-**Returns** `{ windows: [{ hwnd, pid, exe, title, class, rect, dwm_rect, client_rect,
-minimized, maximized, foreground, cloaked, visible, dpi, elevated, appId? }] }`. `rect` is
-`GetWindowRect` (compatibility, includes the invisible border); `dwm_rect` is
-`DWMWA_EXTENDED_FRAME_BOUNDS` (the mapping truth, else `rect` with `dwm_fallback:true`);
-`client_rect` is in screen space. `appId` appears only with `include_app_ids:true`.
-
-```json
-{ "include_app_ids": true }
-```
-
-### `window`
-
-| Argument | Default | Meaning |
-| --- | --- | --- |
-| `action` | required | `focus`, `move`, `resize`, `minimize`, `maximize`, `restore`, `close`, `topmost`. |
-| `target` | `null` | Selector; wins over `title`/`hwnd`. |
-| `title` | `null` | Selector string; the same target lock as `target` (`{titleContains}`), revalidated before the action. |
-| `hwnd` | `null` | Window handle. |
-| `x`, `y` | `null` | Required when `action:"move"`. |
-| `width`, `height` | `null` | Required when `action:"resize"`. |
-| `allow_foreground` | `false` | Retained for compatibility: passing it refuses the whole call with `no_foreground_policy`. |
-
-`action:"focus"` and `action:"maximize"` are refused with
-`no_foreground_policy` — focusing IS taking the foreground, and maximizing
-covers the monitor (Win32 documents no no-activate form).
-
-**Returns** `{ ok, action, hwnd, x, y, width, height, error, candidates, code,
-foregroundUnchanged, cursorUnchanged, target_locked }`. An ambiguous match is `ok:false`
-with the `candidates` list, not a guess.
-
-```json
-{ "action": "resize", "target": { "exe": "notepad.exe" }, "width": 1000, "height": 700 }
-```
+**Returns** `{ windows: [{ hwnd, pid, exe, title, rect, dwm_rect, client_rect, dpi }] }`. `rect` is `GetWindowRect` (compatibility, includes the invisible border); `dwm_rect` is `DWMWA_EXTENDED_FRAME_BOUNDS` (the mapping truth, else `rect`); `client_rect` is in screen space.
 
 ### `do`
 
@@ -297,25 +240,25 @@ Burst tool — one MCP round-trip runs an ordered batch. Full action list and or
 | `target` | `null` | Selector locking one window for the whole call. |
 | `dry_run` | `false` | Validate and report; inject nothing. |
 | `settle_ms` | `0` | Sleep between actions. |
-| `focus_guard` | `false` | Dead guard: restoring would take the foreground, so a changed foreground is reported with `focus_guard_error` and `focus_restored:false` instead of being restored. |
-| `background` | `null` | Legacy window selector; alternative lock (`target` wins). |
-| `background_args` | `null` | argv for a `desktop:"hidden"` launch only. |
-| `desktop` | `null` | Only `"hidden"` is accepted. See [HEADLESS.md](HEADLESS.md). |
-| `allow_foreground` | `false` | Retained for compatibility: passing it refuses every action with `no_foreground_policy`. |
-| `allow_cursor` | `false` | Retained for compatibility: the pointer is never moved. |
-| `allow_clipboard` | `false` | Retained for compatibility: `clipboard_set` is always refused. |
+| `compact` | `false` | Project each result to its confirmation fields; the default output is unchanged. |
+| `focus_guard` | `false` | When `true`, the payload adds `focus_restored`; if focus moved during the burst it is `false` with a typed `focus_guard_error` (the server never restores focus itself). |
 
 **Returns** `{ results: [{ index, type, ok, ms, mode?, delivered?, effect?, posted?, changed?, bbox?, code?, error? }], total_ms, sendinput_calls,
 sendinput_ms, events, focus_before, focus_after, foregroundUnchanged, cursorUnchanged,
-target_locked?, target_pid?, target_exe? }`, plus `hidden_desktop` under
-`desktop:"hidden"`. `sendinput_calls` and `sendinput_ms` are always 0
-(`SendInput` is never called); `events` counts posted messages.
+target_locked?, target_pid?, target_exe? }`. `sendinput_calls` and `sendinput_ms` are always 0
+(`SendInput` is never called); `events` counts posted messages from background delivery and `type` posts; `key` posts do not add to `events` and report their count only in the per-action `posted` field.
+
+`compact:true` keeps every result field except `element` (reduced to
+`element_ref`/`element_fp`) and `candidates`, and adds `compact:true`.
 
 A burst is bounded: at most **256 actions** and **300 s** of total wall-clock time.
+The budget is checked before every posted unit, including each `WM_CHAR` of a long
+`type`. `PostMessageW` is a blocking syscall: a call already blocked on a full target
+queue cannot be preempted, so the budget bounds work between calls, not one stuck call.
 Exceeding either is a typed `burst_budget_exceeded` result naming the limit and the
 actual value, in the same per-result shape as a failed action; over the action cap
 nothing runs, and once the time budget expires the remaining actions do not run. A
-`wait` or `wait_for` that would outlive the remaining budget is refused/clamped and
+`wait_for` that would outlive the remaining budget is refused/clamped and
 reported the same way — the global input lock is never held past the budget.
 
 ```json
@@ -324,16 +267,6 @@ reported the same way — the global input lock is never held past the budget.
   "actions": [{ "type": "type", "text": "hello" }],
   "dry_run": true
 }
-```
-
-### `cursor`
-
-Read-only. No arguments.
-
-**Returns** `{ x, y, screens: [[l,t,r,b], ...] }`.
-
-```json
-{}
 ```
 
 ### `elements`
@@ -348,6 +281,10 @@ Read-only structured UI tree: zero pixels, no input, no focus change.
 | `detail` | `false` | Keep raw `win`/`hwnd` per entry and add TextPattern `text`. |
 | `max_depth` | `8` | UIA walk depth 1..32. |
 | `offset` | `0` | Skip that many leading controls for paging. |
+| `role` | `null` | Keep entries whose `role` contains this text (case-insensitive). |
+| `name` | `null` | Keep entries whose `name` contains this text (case-insensitive). |
+| `visible` | `null` | `true` keeps entries with `offscreen:false`; `false` keeps `offscreen:true` entries. |
+| `region` | `null` | `[left,top,right,bottom]` in screen px: keep entries whose rect intersects it. |
 
 One of `title`, `hwnd` or `target` is required.
 
@@ -358,15 +295,23 @@ typed reason.
 
 **Returns** `{ backend, truncated, rect_space, elements, uia_available, uia_error,
 fallback, empty, empty_reason, depth_capped, depth_limit, next_offset,
-foregroundUnchanged, cursorUnchanged }`. Each entry is
-`{ ref, role, name, auto_id, rect, offscreen, invokable, path, fp }` (`detail:true` adds
-`win`, `hwnd`, and `text` where readable).
+filters?, matched?, foregroundUnchanged, cursorUnchanged }`. Each entry is
+`{ ref, role, name, auto_id, rect, offscreen, invokable, path, fp }` (`detail:true` keeps
+`win` (and `hwnd` on the Win32 fallback) and adds `text` where readable).
 
 - `offscreen:true` marks an entry whose `rect` has no area (`[0,0,0,0]`, or a zero/negative
   width or height): a control scrolled out of view, virtualized, or collapsed. The rect is
   kept for shape stability but must not be read as geometry — there is no pixel to aim at.
-  `click` on such an element is refused with `offscreen_element` (scroll it into view, or
-  use `invoke`/`set_value`, which act through the UIA pattern and need no geometry).
+  A `click` on such an element is not refused for geometry alone: a UIA pattern and the
+  Win32 posted click both need no pixel. It is refused only when its delivery path cannot
+  act. On the Win32 backend `dry_run` and live run the same preflight (path, control
+  handle, live fingerprint, invokable) and refuse with `background_unavailable`. A
+  refused click never posts, and `dry_run` never posts. For the UIA pattern route
+  `dry_run` reports the route without invoking the provider, so a provider-level pattern
+  failure remains a live-only outcome.
+- `text` (with `detail:true`) is read from the same control whose `fp` the walk recorded:
+  the read re-checks the fingerprint before and after and omits the text (reporting
+  `text_error:"stale_ref"`) instead of returning another control's text.
 - `ref` is `"<hwnd>.<path>"`, a per-enumeration correlator — **not** a durable handle.
   `invoke`/`set_value` re-enumerate and match `name:`/`auto_id:`/`path:`.
 - `fp` is a stable identity fingerprint (FNV-1a over role/name/auto_id/invokable, 16 hex
@@ -374,6 +319,12 @@ foregroundUnchanged, cursorUnchanged }`. Each entry is
   control.
 - `next_offset` carries the next page when the 200-entry cap is hit and controls remain,
   else `null`. Both backends page identically.
+- Filters apply to the cached full walk before paging, so `offset` counts filtered
+  entries and `next_offset` continues the filtered sequence. The cache key stays the
+  window and depth, never the filters: changing a filter never serves a stale page.
+  `filters` echoes the applied filters and `matched` is the filtered total. A page can
+  be empty because a filter excluded everything; `empty_reason` says so and `backend`
+  stays the backend that produced the walk.
 - `backend` names what served the call: `"uia"` (native UIAutomation COM walk) or
   `"win32"` (`EnumChildWindows` fallback). An empty list is reported, never implied:
   `empty:true` with `empty_reason`, plus `uia_available` and `fallback`.
@@ -388,21 +339,19 @@ foregroundUnchanged, cursorUnchanged }`. Each entry is
 
 | Type | Arguments | Delivery |
 | --- | --- | --- |
-| `move` | `x`,`y` or `dx`,`dy` | always refused with `no_cursor_policy` |
 | `click` | `x`,`y` or `element`+`index`+`expect_fp`, `button` (left/right/middle), `count`, `hover` | UIA pattern first on an element, else one posted down+up; needs a locked target or `no_cursor_policy` |
-| `down` / `up` | `button` | posted button message on a locked target, else `no_cursor_policy` |
-| `drag` | `from`[2], `to`[2], `button` | posted down/move/up at exact points on a locked target, else `no_cursor_policy` |
-| `scroll` | `x`,`y` or `element`, `amount`, `axis` (`v`/`h`) | `WM_MOUSEWHEEL` at the point on a locked target, or UIA `ScrollPattern` |
+| `move_window` | `x`,`y` | `SetWindowPos` with `SWP_NOACTIVATE` on the locked target |
+| `resize_window` | `width`,`height` | `SetWindowPos` with `SWP_NOMOVE` and `SWP_NOACTIVATE` on the locked target |
 | `type` | `text` | `WM_CHAR` posted to the locked target's writable text control (`delivered:"posted"`, `effect:"unverified"`) |
-| `key` | `name`, `delivery` (`auto`\|`posted`\|`sendinput`, default `auto`), `hold_ms` (default 80), `repeat` (1..100), `gap_ms`, `verify` (default `true`) | `WM_KEYDOWN`/`WM_SYSKEYDOWN` posted to the locked target with a correct lParam (repeat 1, scan code, extended bit, key-up bits); verified by default with a before/after pixel diff |
-| `hotkey` | `keys` (array or string), `delivery`, `hold_ms`, `verify` | pressed in order, held, released in reverse; same verify contract as `key` |
-| `wait` | `ms` | sleeps, cancellably |
-| `wait_for` | `kind` (`window_appear`/`window_disappear`/`pixel`/`stable`/`element`), `selector`, `x`,`y`,`color`,`tolerance`, `region`, `timeout_ms`, `poll_ms`, `window`, `element`, `state` | polls; cancellable |
-| `focus_window` | `title`, `hwnd` | always refused with `no_foreground_policy` |
-| `invoke` | `element` (`name:`/`auto_id:`/`path:`), `index`, `expect_fp`, `state` (`expand`/`collapse`) | UIA Invoke/SelectionItem/Toggle, or Win32 `BM_CLICK` |
+| `key` | `name`, `hold_ms` (default 80), `repeat` (1..100), `gap_ms`, `verify` (default `true`) | `WM_KEYDOWN`/`WM_SYSKEYDOWN` posted to the locked target with a correct lParam (repeat 1, scan code, extended bit, key-up bits); verified by default with a before/after pixel diff |
+| `wait_for` | `kind` (`window_appear`/`window_disappear`/`element`), `selector`, `timeout_ms`, `poll_ms`, `window`, `element`, `expect_fp`, `state` | polls; cancellable |
+| `invoke` | `element` (`name:`/`auto_id:`/`path:`), `index`, `expect_fp`, `state` (`expand`/`collapse`), `fallback` (`none`; `click` is refused with `no_cursor_policy`) | UIA Invoke/SelectionItem/Toggle, or Win32 `BM_CLICK` |
 | `set_value` | `element`, `text`, `expect_fp` | always refused with `background_unavailable` naming the element |
-| `clipboard_set` | `text` | always refused with `no_clipboard_policy` |
-| `clipboard_get` | — | reads back `{ok,text}`; free |
+| `delivery` | on every action: `auto`, `posted` or `sendinput` | `sendinput` is refused with `no_foreground_policy` |
+
+The action schema declares every field the server honors and rejects unknown keys, so a
+typo is a validation error, not a silently ignored argument.
+| any removed verb | its old arguments | refused with `unsupported_verb` |
 
 Notes that keep the actions honest:
 
@@ -414,12 +363,18 @@ Notes that keep the actions honest:
   refused **before** any input with `offscreen_element`: its "centre" would be the target's
   client origin, so nothing is posted and the message names the fix (scroll it into view,
   or use `invoke`).
-- `hover:true` is the only way to ask for a `WM_MOUSEMOVE`.
-- `invoke` never falls back to a pixel click unless you pass `"fallback":"click"`; an
+- `invoke` never falls back to a pixel click. Passing `"fallback":"click"` does not
+  enable one: when the pattern call fails, that flag is refused with
+  `no_cursor_policy` (`delivered:"none"`, `effect:"unchanged"`) and the pointer is
+  never moved. An
   ambiguous selector returns `ok:false` with a `candidates` list unless `index` is explicit
   (even `0`). Every result names its path in `via`
   (`uia-invoke|uia-select|uia-toggle|win32-click|pixel-click|none`) plus `backend` and
   `resolution` (`found|not-found|ambiguous|list-failed|stale|uipi_blocked`).
+- `invoke` and element `click` resolve against the **first elements page only**
+  (offset 0, the 200-entry cap): a control past that page reports `not-found`
+  even though `elements` can page to it with `offset`. Action resolution does
+  not page.
 - `invoke` `state:"expand"|"collapse"` drives **only** UIA ExpandCollapse (a typed error
   without it — never Invoke, so a SplitButton cannot open a menu instead of collapsing) and
   reports `expand_state` (`Collapsed|Expanded|PartiallyExpanded|LeafNode`).
@@ -430,7 +385,7 @@ Notes that keep the actions honest:
   text control (a read-only control is skipped: typing there would be a
   silent no-op). Delivery is reported (`delivered:"posted"`,
   `effect:"unverified"`), never implied.
-- Posted `key`/`hotkey` are verified by default: the target is captured
+- Posted `key` is verified by default: the target is captured
   before and after (native pixels, lossless) and diffed per channel at
   threshold 0. `effect:"changed"` carries the exact `changed` count and the
   union `bbox:[x,y,w,h]`; `effect:"unchanged"` carries `changed:0` and
@@ -448,9 +403,9 @@ Notes that keep the actions honest:
   A control need not be invokable to be waited on. If the window disappears mid-wait,
   `disappear` is satisfied and the other states keep polling to timeout; a malformed
   selector, an ambiguous match or an unresolvable window is a per-action error.
-- `clipboard_set` is refused with `no_clipboard_policy` before any clipboard
-  API — a refused call touches nothing. `clipboard_get` results may hold
-  secrets: treat them as sensitive and never log them beyond the caller.
+- Removed verbs (`drag`, `scroll`, `hotkey`, `down`, `up`, `focus_window`,
+  `wait`, clipboard verbs) are refused with `unsupported_verb` before
+  anything is sent — a refused call touches nothing.
 
 ### Ordering guarantees
 
@@ -459,7 +414,7 @@ Notes that keep the actions honest:
 2. **Posted, never coalesced through input.** Keyboard and pointer verbs post
    one message group per action (`posted` counts them); there is no input
    queue and no `SendInput` call (`sendinput_calls` is always 0).
-3. **No barriers to flush.** `wait`, `focus_window` (refused) and `wait_for`
+3. **No barriers to flush.** `wait_for`
    poll or refuse on their own; nothing queues input behind them.
 4. **Continue-always.** A per-action failure never aborts the burst: that action reports
    `ok:false` and the remaining actions still run. `ok:false` at the action level means a
@@ -472,9 +427,11 @@ Notes that keep the actions honest:
 5. **A timeout is not an error.** `wait_for` that times out returns `ok:true` with
    `satisfied:false` (the flag, never an error), so the batch continues. `ok:false` is
    reserved for a malformed action or an unresolvable selector.
-6. **Revalidation.** The target lock is revalidated before every action, not once per call.
+6. **Revalidation.** The target lock is revalidated before every action, not once per call,
+   and again every 64 posted units inside a long `type` and at each `key` repeat.
 7. **`dry_run` is inert.** It validates and reports exactly what the live
-   call would do — including the policy refusals — but posts nothing.
+   call would do — including the policy refusals, the move/resize coordinate checks,
+   and the posted-click argument checks — but posts nothing.
    `invoke` still resolves the element and reports
    `found`/`not-found`/`ambiguous` plus the path it would use.
 8. **Elevation is refused, not switched.** Input aimed at a higher-integrity target is
@@ -491,19 +448,24 @@ Notes that keep the actions honest:
 | `ambiguous_target` | Selector matched more than one window. | Use the returned candidate list; add `className`/`appId`/`hwnd`. |
 | `target_gone` | The locked window vanished, or the pid was recycled (creation time differs). | Re-list with `list_windows` and re-select. |
 | `bad_target` | Malformed selector. | Check the grammar in [the target lock](#the-target-lock). |
+| `bad_fmt` | `screenshot` `fmt` is not png or jpeg. | Pass `"png"` or `"jpeg"`, or omit it for jpeg. |
+| `bad_action` | A `do` action carries a key its type does not accept (a typo). | Use the keys the action schema declares for that type; the error names both sets. |
+| `internal` | The server could not render a tool payload. | Report the exact call; this is a server bug, not a caller error. |
 | `target_required` | The verb needs a lock. | Pass `target`. |
-| `no_foreground_policy` | The verb would take the foreground (`delivery:"sendinput"`, `allow_foreground:true`, `focus_window`, `window` `focus`/`maximize`). | Nothing buys the foreground: use a locked target with a posted verb. |
-| `no_cursor_policy` | The verb would move the system pointer (`move`, cursor-less click/drag/scroll). | Pass a locked target for an exact posted message. |
-| `no_clipboard_policy` | `clipboard_set` would overwrite the owner's shared clipboard. | Nothing buys a write; `clipboard_get` stays. |
+| `no_foreground_policy` | The verb would take the foreground (`delivery:"sendinput"`). | Nothing buys the foreground: use a locked target with a posted verb. |
+| `no_cursor_policy` | The verb would move the system pointer (cursor-less click). | Pass a locked target for an exact posted message. |
+| `unsupported_verb` | The verb is not in the lite set (`drag`, `scroll`, `hotkey`, `focus_window`, clipboard, `wait`, `wait_for` `pixel`/`stable`). | Use a lite verb: `invoke`, `click`, `type`, `key`, `set_value`, `move_window`, `resize_window`, `wait_for`. |
 | `background_unavailable` | No background path exists for this action (e.g. `type`/ `set_value` on an element, whose provider may focus), or a posted click proved no effect. | Re-target, or use a posted verb. |
 | `bad_coordinates` | Posted coordinates outside the signed 16-bit range. | Stay within `-32768..32767`. |
-| `window_minimized` | Target is minimized. | `window` `restore` first; it is never restored implicitly. |
-| `capture_unavailable` | `PrintWindow` refused or returned a blank/black frame. | Try `allow_crop_fallback:true` on the foreground window, or `screenshot` without a target. |
+| `window_minimized` | Target is minimized. | Restore it yourself first; it is never restored implicitly. |
+| `capture_unavailable` | `PrintWindow` refused or returned a blank/black frame. | Try `allow_crop_fallback:true` on the foreground window, or capture a region. |
 | `stale_ref` | `expect_fp` did not match the re-walked control. | Take a fresh `elements` snapshot and retry. |
 | `uipi_blocked` | Target runs at higher integrity. | Run the server at the same or higher integrity level. |
 | `burst_budget_exceeded` | A `do` burst exceeded 256 actions or the 300 s total budget. | Split the batch; the result names the limit and the actual value. |
 | `uia_timeout` | A UIA call (element walk, `invoke`, `set_value`) did not return within 5 s: the target's UI thread is not responding. | Retry once the app is responsive, or capture the desktop instead. `elements` still answers from the Win32 fallback and reports the reason in `uia_error`; an abandoned activation's effect is unverified. |
 | `capture_timeout` | A `PrintWindow` capture did not return within 10 s: the target's UI thread is not responding. | Retry, or capture the desktop instead. |
+| `cancelled` | The call was cancelled while a UIA or capture helper was still running. | The helper returns promptly with delivered unknown and effect unverified; re-issue the call if still needed. |
+| `bad_out` | `screenshot` `out` is relative, or names an existing file without `overwrite:true`. | Pass an absolute path; set `overwrite:true` only when replacing that file is intended. |
 
 `-32603 Server busy` means more than 8 tool calls were in flight; the ninth is refused, not
 queued.
@@ -511,8 +473,7 @@ queued.
 ### What UIA cannot reach
 
 - **Elevated windows.** UIPI blocks both messages and UIA across integrity levels. Input is
-  refused before injection (`uipi_blocked`), and `list_windows` reports `elevated` per
-  window so you can see it coming.
+  refused before injection (`uipi_blocked`).
 - **UAC and other secure-desktop prompts.** Consent UI lives on the secure desktop; nothing
   here can reach it.
 - **Minimized windows.** `screenshot` returns `window_minimized` rather than restoring.
@@ -530,34 +491,27 @@ queued.
   untestable on a single-monitor box here, so `PrintWindow` covers the verifiable cases.
 - **Posted keyboard is the route.** `WM_CHAR`/`WM_KEYDOWN`/`WM_SYSKEYDOWN`
   go straight to the locked target (never the foreground): plain `type` to
-  its writable text control, `key`/`hotkey` with a correct lParam and an 80 ms
+  its writable text control, `key` with a correct lParam and an 80 ms
   default hold, verified by default with a before/after pixel diff. `delivery:"sendinput"`
-  is refused outright. The private desktop the server itself created and owns
-  (`desktop:"hidden"`) keeps the same posted delivery for the program living
-  on it: the permission is earned by desktop-name comparison, never granted
-  by the argument alone.
+  is refused outright.
 
 ### Posted input is best-effort
 
 Background mode is **not** equivalent to real input. `PostMessage` input is not honoured by
 every app, and a per-action posted count reports messages queued, not effects produced —
 verification (a before/after pixel diff on keys, `text_readback` or a verified control
-state) is the proof they landed. `move` needs a real cursor and fails with
-`no_cursor_policy`. When no background path exists, the answer is a typed error, never a
-silent foreground switch. A `size_mismatch` diff names both sizes rather than scaling
-silently.
+state) is the proof they landed. When no background path exists, the
+answer is a typed error, never a silent foreground switch.
 
 ### Known shape quirks
 
-- `screenshot`'s `elements=true` block always uses the defaults (depth 8, offset 0, cap
-  200) — use the `elements` tool for paging.
 - `elements` `text` never participates in `fp`, so reading text cannot invalidate a ref.
-- `wait_for` `kind:"element"` with no foreground window is `satisfied:false` with a reason,
-  not an error.
+- `wait_for` `kind:"element"` without `window` uses the call's locked target when one
+  exists, else the foreground window; no foreground window is `satisfied:false` with a
+  reason, not an error. A locked target is revalidated about once a second while the
+  wait polls; a recycled or mismatched target returns `target_gone`.
 
 ## Further reading
 
-- [Headless desktop](HEADLESS.md) — `do` with `desktop:"hidden"`: private desktop, evidence
-  shape, limits.
 - [Publishing](PUBLISHING.md) — owner-only release lane.
 - [CHANGELOG](../CHANGELOG.md) — what changed, per version.

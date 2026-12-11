@@ -7,12 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `elements` accepts optional `role`, `name`, `visible` and `region` filters. Filters apply to the cached full walk before paging, so `offset` and `next_offset` follow the filtered sequence and a filter change never serves a stale page. `filters` echoes the applied filters and `matched` reports the filtered total.
+- `screenshot` accepts optional `element` and `expect_fp`: the window capture is cropped to one control. A missing control or a fingerprint mismatch refuses with `stale_ref`; a zero-area or out-of-capture control refuses with `offscreen_element`. `region` and `element` cannot be combined. The map gains an `element` block and `source.kind` can be `"element"`.
+- `do` accepts optional `compact` (default `false`): each result is projected to its confirmation fields and the default output is unchanged.
+- ADR 0002 records the TargetLock-cache evaluation: the cache is not added, because revalidation still runs and `titleContains` is not re-checked by it, and the measured cold row enumeration (2.4555 ms debug, 22 windows) is already covered by the 250 ms row cache for bursts.
+
+### Changed (breaking)
+- Puppet Flash stripdown: the tool surface is now exactly four tools (`list_windows`, `elements`, `screenshot`, `do`). Removed tools: `cursor`, `window`, `diff`. Removed modes: hidden desktop (`desktop:"hidden"`) and the skills extension (`skills/list`, `skills/get`, `resources/*` and the `resources` capability). Removed `do` verbs: `drag`, `scroll`, `down`, `up`, `hotkey`, `focus_window`, `wait`, clipboard verbs, and `wait_for` kinds `pixel` and `stable`; removed verbs refuse with `unsupported_verb`. Window move/resize is now `do` actions `move_window` and `resize_window`. `screenshot` defaults to jpeg (quality 80, max 800 px, hard cap 1280 px), takes `window`/`target`/`region` only, and no longer takes `display` or `elements`. `list_windows` entries carry only hwnd, pid, exe, title, rects, and dpi. Server identity is unchanged (`serverInfo.name` stays "puppet"); the display title is now "Puppet Flash". Legacy `initialize` (2025-11-25/2025-06-18) and modern `_meta` 2026-07-28 `server/discover` both work; unknown modern versions return `-32022`.
 ### Fixed
+- `elements` paging no longer switches to the Win32 fallback when the UIA walk had entries but the returned page is empty (offset past the end, or filters excluding everything): `backend` stays `"uia"` and `empty_reason` explains the page.
 - `tools/call` with an unknown tool name now returns a JSON-RPC `-32602` Invalid params error with no `result`, instead of an in-band tool error.
 - Tool-level error results now carry a conforming `structuredContent` (`{"ok":false,"error":...}`) alongside their content blocks and `isError: true`.
+- `wait_for` `kind:"element"` without `window` now polls the `do` call's locked target instead of the foreground window; `satisfied_by` also reports the owning `win`.
+- `screenshot` element crops refuse with `capture_unavailable` when the target window moves between the capture and the element read, instead of returning a mis-cropped image.
+- `elements` `detail:true` reads `text` only from the control whose `fp` the walk recorded: the fingerprint is re-checked before and after the read, and a mismatch omits the text and reports `text_error:"stale_ref"`.
+- Modern (2026-07-28) tool error results keep their text content block; only the earlier stripdown dropped it.
+- Element `click` now agrees between `dry_run` and live: a geometry refusal is never reported for a delivery path that needs no pixels, and a failed activation reports its real error before any geometry fallback. On the Win32 backend `dry_run` runs the same preflight as live (path, control handle, live fingerprint, invokable), so a rect-less non-invokable control refuses `background_unavailable` in both and neither posts. This replaces the earlier `offscreen_element` claim for that case.
+- `bad_fmt` and `internal` are contract codes: they are listed in `ERROR_CODES` and the guide, and a test now checks every `error: <code>:` emitted in `src` against that list.
+- The Win32 fallback `empty_reason` no longer says a filter matched nothing when `matched>0` and only `offset` is past the filtered tail; one shared reason builder serves both backends.
+- `do` `compact:true` keeps every safety field (`blocked_by_uipi`, `effect`, `delivered`, `posted`, `dry_run`, `expand_state`, `satisfied_by`, `waited_ms`, `mode`) and only reduces `element` to `element_ref`/`element_fp` and drops `candidates`.
+- The `do` action schema declares the honored `delivery`, `fallback`, `hover` and `verify` fields and rejects unknown keys per action.
+- `finalize` applies one uniform longest-edge factor to both dimensions and refuses only a grossly non-uniform result; rounding within ±1 px is accepted. Every capture path is covered, including window captures.
+- `do` checks the 300 s burst budget before every posted character of a long `type` and returns a typed `burst_budget_exceeded` with the posted count instead of success past the budget. A blocked `PostMessageW` syscall cannot be preempted; the guide states that limit.
+- Win32 element activation compares the enumerated child handle with the snapshotted handle before `BM_CLICK`, so a shifted or reparented path refuses instead of clicking a different control.
+- `do` validates unknown keys per action at runtime for every action type, in dry and live runs alike, and refuses with the typed `bad_action` before planning or posting. The `do` action schema declares the handler-honored `element` (type), `title`/`hwnd` and `pixel`/`stable` kinds (wait_for), and top-level `focus_guard`; a schema-vs-handler test pins both sets, and action variants reject unknown keys.
+- `dry_run` runs the same move/resize coordinate checks and posted-click argument checks as live, and skips only the posting.
+- `wait_for` `kind:"element"` on a locked target revalidates the lock about once per second and returns `target_gone` on a recycled or mismatched window.
+- A timed-out UIA activation reports `delivered:"unknown"` and `effect:"unverified"` instead of claiming nothing was delivered.
+- UIA identity is re-verified after the pattern query, and the enabled/fingerprint pair is checked around the read; the comments no longer claim an atomic check-then-act.
+- `do` element results now carry `ref`; `settle_ms` pauses between executed actions; `events` counts posted messages from background delivery and long `type`.
+- The coordinate rule spells out the y mapping instead of saying "the same for y".
+- `screenshot` is no longer annotated read-only: it can write to `out`, so its hints are now non-read-only, destructive-capable and non-idempotent. `out` must be absolute and an existing file refuses with `bad_out` (left byte-identical) unless the new `overwrite:true` is passed; the write uses create-new semantics without the opt-in.
+- The undeclared `move`/`resize` action aliases (including `dx`/`dy`) no longer execute: only the `TOOL_DO`-declared verbs run, unknown verbs refuse with `unsupported_verb`, and a schema-vs-runtime test pins the declared, allowed-key and dispatch verb sets together in both directions.
+- Cancellation now reaches deadline helper threads: the cancel token is propagated across the spawn, the wait polls it in slices, and a cancelled UIA activation checks the real token before firing any pattern. A cancelled helper returns promptly as `cancelled` with delivered unknown and effect unverified.
+- `ERROR_CODES` now lists `cancelled`, `quality_clamped` and `quality_ignored`, and no longer lists the unreachable `bad_display` (the `display` argument is removed; an out-of-range internal display is now `internal`) or `no_clipboard_policy` (clipboard verbs refuse with `unsupported_verb`).
+- `elements` no longer reports `truncated:true` for a full-size last page that has nothing after it; long `type` posting revalidates the target lock every 64 units and each `key` repeat revalidates before posting again.
 
 ### Changed
-- npm README: correct install and verify commands, document the config-file alternative and list all seven tools. No launcher or engine behaviour change.
+- The tool-surface byte budget rises from 9000 to 9500 to fit the declared action fields; per-tool budgets are unchanged.
+- The tool output schemas now declare the added payload fields (`elements.filters`/`matched`, `screenshot.element`, `do.compact`); the frozen P2a fixture is updated to match. Every addition is optional and stays inside `additionalProperties:true`.
+- npm README: correct install and verify commands, document the config-file alternative and list all four tools. No launcher or engine behaviour change.
 
 ## [8.1.0] - 2026-11-30
 

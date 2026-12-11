@@ -1,11 +1,11 @@
 {
   "_comment": "Pinned server manifest for the puppet-mcp launcher. npm IS the release: the built runtime zip ships inside this tarball under bin/ (no GitHub Release page exists). On first run the launcher provisions from that bundled zip, verifying its sha256 and size before extraction and the extracted server after; versions published before the tarball carried a zip fall back to the tagged Release URL in runtime.source, verified the same way. The release workflow fills the runtime.* hashes it computes from the real build artifacts; the committed manifest carries placeholders the launcher refuses to run with.",
   "package": "puppet-mcp",
-  "serverVersion": "8.1.1",
+  "serverVersion": "9.0.0",
   "runtime": {
-    "source": "https://github.com/nathwn12/puppet/releases/download/v8.1.1",
+    "source": "https://github.com/nathwn12/puppet/releases/download/v9.0.0",
     "archive": {
-      "name": "puppet-v8.1.1-windows-x86_64.zip",
+      "name": "puppet-v9.0.0-windows-x86_64.zip",
       "sha256": "RELEASE_WORKFLOW_FILLS_THIS",
       "size": 0
     },

@@ -219,115 +219,7 @@ fn image_block_bytes(r: &Value) -> Option<Vec<u8>> {
 }
 
 #[test]
-fn a_diff_reports_the_scale_and_image_it_returned() {
-    let dir = temp_dir("diff-scale");
-    let base_p = dir.join("base.png");
-    let next_p = dir.join("next.png");
-    const W: u32 = 2000;
-    const H: u32 = 2000;
-    let grey = vec![128u8; (W * H * 3) as usize];
-    let mut altered = grey.clone();
-    for y in 1200..1204u32 {
-        for x in 1000..1004u32 {
-            let i = ((y * W + x) * 3) as usize;
-            altered[i] = 255;
-            altered[i + 1] = 0;
-            altered[i + 2] = 0;
-        }
-    }
-    write_png(&base_p, W, H, &grey);
-    write_png(&next_p, W, H, &altered);
-
-    let mut s = Session::spawn();
-    let r = s.result(
-        1,
-        "diff",
-        serde_json::json!({"base": path_operand(&base_p), "next": path_operand(&next_p)}),
-    );
-    assert_ne!(
-        r.get("isError"),
-        Some(&Value::from(true)),
-        "diff must succeed, got: {r}"
-    );
-    let sc = sc_of(&r, "diff");
-    assert_eq!(sc.get("changed"), Some(&Value::from(16)), "one 4x4 block");
-    assert_eq!(
-        sc.get("bbox"),
-        Some(&serde_json::json!([1000, 1200, 4, 4])),
-        "the box is the native block"
-    );
-    assert_eq!(
-        sc.get("bbox_space").and_then(|v| v.as_str()),
-        Some("native"),
-        "the box must say which space it is in, got: {sc}"
-    );
-    let scale = sc
-        .get("scale")
-        .and_then(|v| v.as_f64())
-        .unwrap_or_else(|| panic!("diff must report the applied scale, got: {sc}"));
-    assert!(scale < 1.0, "the long-edge clamp must bite, got {scale}");
-    let image = sc
-        .get("image")
-        .and_then(|v| v.as_object())
-        .unwrap_or_else(|| panic!("diff must report the image it returned, got: {sc}"));
-    let iw = image.get("w").and_then(|v| v.as_i64()).expect("image.w");
-    let ih = image.get("h").and_then(|v| v.as_i64()).expect("image.h");
-    assert_eq!(
-        iw,
-        (W as f64 * scale).round() as i64,
-        "image.w must be the scaled native width, got {iw} at scale {scale}"
-    );
-    assert_eq!(ih, (H as f64 * scale).round() as i64, "image.h");
-    assert_eq!(
-        image.get("format").and_then(|v| v.as_str()),
-        Some("png"),
-        "the diff image is lossless"
-    );
-    assert_eq!(
-        image.get("quality"),
-        Some(&Value::Null),
-        "quality has no meaning for a png diff image"
-    );
-    assert_eq!(sc.get("base_source"), Some(&Value::Null));
-    assert_eq!(sc.get("next_source"), Some(&Value::Null));
-
-    let bytes = image_block_bytes(&r).expect("a changed diff returns its image");
-    let (pw, ph, px) = read_png(&bytes);
-    assert_eq!((pw as i64, ph as i64), (iw, ih), "the block is image.w/h");
-    let mx = (1000.0 * scale).floor() as u32;
-    let my = (1200.0 * scale).floor() as u32;
-    let (r0, g0, b0) = rgb_at(&px, pw, mx, my);
-    assert!(
-        r0 > 150 && r0 > 2 * g0.max(b0),
-        "the pixel at floor(bbox*scale) = ({mx},{my}) must be red, got ({r0},{g0},{b0})"
-    );
-
-    let r = s.result(
-        2,
-        "diff",
-        serde_json::json!({"base": path_operand(&base_p), "next": path_operand(&base_p)}),
-    );
-    let sc = sc_of(&r, "identical diff");
-    assert_eq!(sc.get("identical"), Some(&Value::from(true)));
-    assert!(
-        sc.get("image").is_none(),
-        "an identical diff returns no image block, so it claims none, got: {sc}"
-    );
-    assert!(
-        sc.get("scale").is_none(),
-        "no image means no scale to report, got: {sc}"
-    );
-    assert_eq!(
-        sc.get("bbox_space").and_then(|v| v.as_str()),
-        Some("native")
-    );
-    assert_eq!(sc.get("total"), Some(&Value::from((W * H) as i64)));
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn default_captures_are_lossless() {
+fn png_captures_are_lossless_and_deterministic() {
     if !live() {
         return;
     }
@@ -335,7 +227,7 @@ fn default_captures_are_lossless() {
     let fx = Fixture::spawn("p3c-lossless", None);
     std::thread::sleep(Duration::from_millis(500));
     let mut s = Session::spawn();
-    let shot = serde_json::json!({"window": fx.title});
+    let shot = serde_json::json!({"window": fx.title, "fmt": "png"});
     let first = shot_waited(&mut s, 1, &shot);
     let second = shot_waited(&mut s, 2, &shot);
     assert_ne!(
@@ -348,7 +240,7 @@ fn default_captures_are_lossless() {
     assert_eq!(
         image.get("format").and_then(|v| v.as_str()),
         Some("png"),
-        "fmt must default to png, got: {image}"
+        "an explicit png request must return png, got: {image}"
     );
     assert_eq!(
         image.get("quality"),
@@ -426,120 +318,6 @@ fn a_clamp_that_altered_the_request_says_so() {
 }
 
 #[test]
-fn a_diff_can_exclude_a_region() {
-    let dir = temp_dir("diff-mask");
-    let base_p = dir.join("base.png");
-    let next_p = dir.join("next.png");
-    const W: u32 = 100;
-    const H: u32 = 100;
-    let grey = vec![90u8; (W * H * 3) as usize];
-    let mut altered = grey.clone();
-    for y in 30..40u32 {
-        for x in 20..30u32 {
-            let i = ((y * W + x) * 3) as usize;
-            altered[i] = 255;
-            altered[i + 1] = 255;
-            altered[i + 2] = 255;
-        }
-    }
-    write_png(&base_p, W, H, &grey);
-    write_png(&next_p, W, H, &altered);
-    let mut s = Session::spawn();
-
-    let r = s.result(
-        1,
-        "diff",
-        serde_json::json!({
-            "base": path_operand(&base_p), "next": path_operand(&next_p),
-            "mask": [[20, 30, 30, 40]],
-        }),
-    );
-    assert_ne!(
-        r.get("isError"),
-        Some(&Value::from(true)),
-        "a masked diff must succeed, got: {r}"
-    );
-    let sc = sc_of(&r, "masked diff");
-    assert_eq!(
-        sc.get("identical"),
-        Some(&Value::from(true)),
-        "a change only inside the mask must not count, got: {sc}"
-    );
-    assert_eq!(sc.get("changed"), Some(&Value::from(0)));
-    assert_eq!(
-        sc.get("masked_px"),
-        Some(&Value::from(100)),
-        "the rect's area is reported as masked, got: {sc}"
-    );
-    assert_eq!(
-        sc.get("total"),
-        Some(&Value::from((W * H - 100) as i64)),
-        "total is the unmasked total, got: {sc}"
-    );
-    assert_eq!(sc.get("ratio"), Some(&Value::from(0.0)));
-    assert_eq!(sc.get("bbox"), Some(&Value::Null));
-    assert!(
-        image_block_bytes(&r).is_none(),
-        "an identical diff returns no image block"
-    );
-
-    let r = s.result(
-        2,
-        "diff",
-        serde_json::json!({
-            "base": path_operand(&base_p), "next": path_operand(&base_p),
-            "mask": [[0, 0, 10, 10], [5, 5, 15, 15]],
-        }),
-    );
-    let sc = sc_of(&r, "overlapping mask");
-    assert_eq!(
-        sc.get("masked_px"),
-        Some(&Value::from(175)),
-        "overlapping rects must union, not sum, got: {sc}"
-    );
-    assert_eq!(sc.get("total"), Some(&Value::from((W * H - 175) as i64)));
-
-    let r = s.result(
-        3,
-        "diff",
-        serde_json::json!({
-            "base": path_operand(&base_p), "next": path_operand(&next_p),
-            "mask": [[0, 0, 10, 10]],
-        }),
-    );
-    let sc = sc_of(&r, "masked elsewhere");
-    assert_eq!(sc.get("identical"), Some(&Value::from(false)));
-    assert_eq!(sc.get("changed"), Some(&Value::from(100)));
-    assert_eq!(
-        sc.get("bbox"),
-        Some(&serde_json::json!([20, 30, 10, 10])),
-        "the box stays native and excludes the mask, got: {sc}"
-    );
-
-    let r = s.result(
-        4,
-        "diff",
-        serde_json::json!({
-            "base": path_operand(&base_p), "next": path_operand(&next_p),
-            "mask": [[90, 90, 120, 120]],
-        }),
-    );
-    assert_eq!(
-        r.get("isError"),
-        Some(&Value::from(true)),
-        "a mask rect outside the frame must refuse, got: {r}"
-    );
-    let sc = sc_of(&r, "mask outside frame");
-    assert_eq!(
-        sc.get("code").and_then(|v| v.as_str()),
-        Some("bad_region"),
-        "the refusal must be typed bad_region, got: {sc}"
-    );
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn a_capture_reports_the_blank_frame_measurement() {
     if !live() {
         return;
@@ -598,7 +376,7 @@ fn a_capture_reports_the_blank_frame_measurement() {
     let r = s.result(
         3,
         "screenshot",
-        serde_json::json!({"display": -1, "region": [0, 0, 32, 32]}),
+        serde_json::json!({"region": [0, 0, 32, 32]}),
     );
     let sc = sc_of(&r, "region capture");
     let bc = sc

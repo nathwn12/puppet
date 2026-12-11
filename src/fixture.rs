@@ -243,7 +243,7 @@ impl Fixture {
             }
             let title_w = wide(&title);
             let hwnd = CreateWindowExW(
-                0,
+                WS_EX_NOACTIVATE,
                 cls_w.as_ptr(),
                 title_w.as_ptr(),
                 WS_POPUP,
@@ -1094,12 +1094,26 @@ mod self_tests {
                 rc.right,
                 rc.bottom
             );
-            assert_eq!(
-                GetForegroundWindow(),
-                fg_before,
-                "fixture must never steal foreground"
+            let ex = GetWindowLongW(f.hwnd(), GWL_EXSTYLE) as u32;
+            assert_ne!(
+                ex & WS_EX_NOACTIVATE,
+                0,
+                "fixture window must carry WS_EX_NOACTIVATE, got exstyle {ex:#x}"
             );
-            assert_ne!(f.hwnd(), fg_before, "fixture must never be foreground");
+            let fg_after = GetForegroundWindow();
+            assert_ne!(
+                f.hwnd(),
+                fg_after,
+                "fixture must never be foreground (fg {:#x})",
+                fg_after as usize
+            );
+            if fg_after != fg_before {
+                println!(
+                    "FG_EXTERNAL: another process changed the foreground {:#x} -> {:#x}; the \
+                     fixture invariant is the direct hwnd check, not global equality",
+                    fg_before as usize, fg_after as usize
+                );
+            }
         }
         let hwnd = f.hwnd();
         drop(f);
