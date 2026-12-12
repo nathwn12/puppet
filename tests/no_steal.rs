@@ -361,7 +361,6 @@ fn clipboard_write_is_refused_over_the_wire() {
     println!("NO_STEAL_CLIPBOARD_OK code=unsupported_verb burst_continued");
 }
 
-
 #[test]
 fn removed_window_tool_is_unknown_over_the_wire() {
     let mut s = Session::spawn();
@@ -377,7 +376,6 @@ fn removed_window_tool_is_unknown_over_the_wire() {
     );
     println!("NO_STEAL_WINDOW_REMOVED_OK");
 }
-
 
 #[test]
 fn focus_is_refused_with_or_without_the_flag() {
@@ -421,7 +419,6 @@ fn focus_is_refused_with_or_without_the_flag() {
     );
     println!("NO_STEAL_FOCUS_FLAG_OK hwnd={hwnd} fg={fg_before}");
 }
-
 
 fn live() -> bool {
     if std::env::var("PUPPET_LIVE_DESKTOP").as_deref() == Ok("1") {

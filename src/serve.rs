@@ -155,7 +155,6 @@ fn with_completion_envelope(result: &str) -> String {
     }
 }
 
-
 fn call_elements(args: &Map<String, Value>) -> String {
     let mut errs = Vec::new();
     let fg_before =
@@ -412,7 +411,6 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
     })
 }
 
-
 fn call_do(args: &Map<String, Value>) -> String {
     let mut errs = Vec::new();
     check_no_extra(
@@ -593,7 +591,6 @@ fn do_bool(args: &Map<String, Value>, errs: &mut Vec<crate::VErr>, name: &str) -
     }
 }
 
-
 fn call_list_windows(args: &Map<String, Value>) -> String {
     let mut errs = Vec::new();
     check_no_extra(args, &mut errs, &[]);
@@ -705,42 +702,60 @@ fn conform_tool_result(result: &str, tool: &str) -> String {
                 .unwrap_or("error")
                 .to_string()
         });
-    let mut sc: Map<String, Value> = match &existing { Value::Object(m) => m.clone(), _ => Map::new() };
+    let mut sc: Map<String, Value> = match &existing {
+        Value::Object(m) => m.clone(),
+        _ => Map::new(),
+    };
     match tool {
         "list_windows" => {
-            sc.entry("windows".to_string()).or_insert(Value::Array(Vec::new()));
+            sc.entry("windows".to_string())
+                .or_insert(Value::Array(Vec::new()));
         }
         "elements" => {
-            sc.entry("backend".to_string()).or_insert(Value::from("uia"));
-            sc.entry("truncated".to_string()).or_insert(Value::from(false));
-            sc.entry("rect_space".to_string()).or_insert(Value::from("screen"));
-            sc.entry("elements".to_string()).or_insert(Value::Array(Vec::new()));
-            sc.entry("uia_available".to_string()).or_insert(Value::from(false));
+            sc.entry("backend".to_string())
+                .or_insert(Value::from("uia"));
+            sc.entry("truncated".to_string())
+                .or_insert(Value::from(false));
+            sc.entry("rect_space".to_string())
+                .or_insert(Value::from("screen"));
+            sc.entry("elements".to_string())
+                .or_insert(Value::Array(Vec::new()));
+            sc.entry("uia_available".to_string())
+                .or_insert(Value::from(false));
             sc.entry("empty".to_string()).or_insert(Value::from(true));
-            sc.entry("depth_capped".to_string()).or_insert(Value::from(false));
-            sc.entry("depth_limit".to_string()).or_insert(Value::from(8));
+            sc.entry("depth_capped".to_string())
+                .or_insert(Value::from(false));
+            sc.entry("depth_limit".to_string())
+                .or_insert(Value::from(8));
         }
         "screenshot" => {
-            sc.entry("image".to_string()).or_insert(
-                serde_json::json!({"w": 0, "h": 0, "format": "png", "quality": 80}),
-            );
-            sc.entry("source".to_string()).or_insert(
-                serde_json::json!({"x": 0, "y": 0, "w": 0, "h": 0}),
-            );
+            sc.entry("image".to_string())
+                .or_insert(serde_json::json!({"w": 0, "h": 0, "format": "png", "quality": 80}));
+            sc.entry("source".to_string())
+                .or_insert(serde_json::json!({"x": 0, "y": 0, "w": 0, "h": 0}));
             sc.entry("scale".to_string()).or_insert(Value::from(1.0));
-            sc.entry("monitors".to_string()).or_insert(Value::Object(Map::new()));
-            sc.entry("cursor".to_string()).or_insert(serde_json::json!({"x": 0, "y": 0}));
-            sc.entry("capture".to_string()).or_insert(Value::Object(Map::new()));
-            sc.entry("formula".to_string()).or_insert(Value::from(crate::FORMULA));
+            sc.entry("monitors".to_string())
+                .or_insert(Value::Object(Map::new()));
+            sc.entry("cursor".to_string())
+                .or_insert(serde_json::json!({"x": 0, "y": 0}));
+            sc.entry("capture".to_string())
+                .or_insert(Value::Object(Map::new()));
+            sc.entry("formula".to_string())
+                .or_insert(Value::from(crate::FORMULA));
         }
         "do" => {
-            sc.entry("results".to_string()).or_insert(Value::Array(Vec::new()));
+            sc.entry("results".to_string())
+                .or_insert(Value::Array(Vec::new()));
             sc.entry("total_ms".to_string()).or_insert(Value::from(0.0));
-            sc.entry("sendinput_calls".to_string()).or_insert(Value::from(0));
-            sc.entry("sendinput_ms".to_string()).or_insert(Value::from(0.0));
+            sc.entry("sendinput_calls".to_string())
+                .or_insert(Value::from(0));
+            sc.entry("sendinput_ms".to_string())
+                .or_insert(Value::from(0.0));
             sc.entry("events".to_string()).or_insert(Value::from(0));
-            sc.entry("focus_before".to_string()).or_insert(Value::from(0));
-            sc.entry("focus_after".to_string()).or_insert(Value::from(0));
+            sc.entry("focus_before".to_string())
+                .or_insert(Value::from(0));
+            sc.entry("focus_after".to_string())
+                .or_insert(Value::from(0));
         }
         _ => {}
     }
@@ -751,7 +766,6 @@ fn conform_tool_result(result: &str, tool: &str) -> String {
     }
     serde_json::to_string(&v).unwrap_or_else(|_| result.to_string())
 }
-
 
 fn run_tool_job<W, F>(
     job: ToolJob,
@@ -1393,29 +1407,10 @@ mod tests {
         );
     }
 
-    struct OneFrameThenBlock {
-        sent: bool,
-    }
-
-    impl std::io::Read for OneFrameThenBlock {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            if !self.sent {
-                self.sent = true;
-                let mut full = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cursor","arguments":{}}}"#.to_vec();
-                full.push(b'\n');
-                let n = full.len().min(buf.len());
-                buf[..n].copy_from_slice(&full[..n]);
-                return Ok(n);
-            }
-            loop {
-                std::thread::park();
-            }
-        }
-    }
-
     #[test]
     fn pump_eof_exits_zero() {
-        let (code, s) = run_pump(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}\n");
+        let (code, s) =
+            run_pump(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}\n");
         assert_eq!(code, 0, "clean EOF must exit 0");
         assert!(s.contains("\"id\":1"), "ping must be answered: {s}");
     }
@@ -1429,7 +1424,10 @@ mod tests {
             .get("instructions")
             .and_then(|x| x.as_str())
             .expect("initialize result must carry instructions");
-        assert!(ins.lines().count() <= 5, "instructions must be at most 5 lines: {ins:?}");
+        assert!(
+            ins.lines().count() <= 5,
+            "instructions must be at most 5 lines: {ins:?}"
+        );
         for tool in ["screenshot", "list_windows", "do", "elements"] {
             assert!(ins.contains(tool), "instructions must name the {tool} tool");
         }
@@ -1622,7 +1620,10 @@ mod tests {
             .to_lowercase()
             .contains(&target_role.to_lowercase())));
         assert_eq!(filtered["matched"], Value::from(first.len() as i64));
-        assert_eq!(filtered["filters"]["role"], Value::from(target_role.clone()));
+        assert_eq!(
+            filtered["filters"]["role"],
+            Value::from(target_role.clone())
+        );
         let second = payload(&[
             ("hwnd", Value::from(hwnd)),
             ("role", Value::from(target_role)),
@@ -1630,7 +1631,10 @@ mod tests {
         ]);
         let tail = second["elements"].as_array().expect("page 2").clone();
         assert_eq!(tail.len(), first.len().saturating_sub(1));
-        assert_eq!(tail.first().map(|e| e["path"].clone()), first.get(1).map(|e| e["path"].clone()));
+        assert_eq!(
+            tail.first().map(|e| e["path"].clone()),
+            first.get(1).map(|e| e["path"].clone())
+        );
         let other = payload(&[
             ("hwnd", Value::from(hwnd)),
             ("role", Value::from("Button")),
@@ -1658,9 +1662,7 @@ mod tests {
             ),
         ]);
         let in_region = region["elements"].as_array().expect("region elements");
-        assert!(in_region
-            .iter()
-            .any(|e| e["path"] == entries[0]["path"]));
+        assert!(in_region.iter().any(|e| e["path"] == entries[0]["path"]));
     }
 
     #[test]
@@ -1727,7 +1729,16 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            vec!["invoke", "click", "type", "key", "set_value", "move_window", "resize_window", "wait_for"],
+            vec![
+                "invoke",
+                "click",
+                "type",
+                "key",
+                "set_value",
+                "move_window",
+                "resize_window",
+                "wait_for"
+            ],
             "do must declare exactly the lite verbs"
         );
         let ty = variants
@@ -1735,7 +1746,10 @@ mod tests {
             .find(|v| v["properties"]["type"]["const"].as_str() == Some("type"))
             .expect("a type action variant");
         let ty_props = ty["properties"].as_object().expect("type properties");
-        assert!(ty_props.contains_key("text"), "type must declare text: {ty}");
+        assert!(
+            ty_props.contains_key("text"),
+            "type must declare text: {ty}"
+        );
         assert!(
             ty_props.contains_key("element"),
             "type must declare the element argument its refusal path reads: {ty}"
@@ -1788,25 +1802,63 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} variant"))
         };
         let expect: &[(&str, &[&str])] = &[
-            ("invoke", &["element", "index", "expect_fp", "state", "fallback", "delivery"]),
-            ("click", &["x", "y", "button", "count", "element", "index", "expect_fp", "hover", "delivery"]),
+            (
+                "invoke",
+                &[
+                    "element",
+                    "index",
+                    "expect_fp",
+                    "state",
+                    "fallback",
+                    "delivery",
+                ],
+            ),
+            (
+                "click",
+                &[
+                    "x",
+                    "y",
+                    "button",
+                    "count",
+                    "element",
+                    "index",
+                    "expect_fp",
+                    "hover",
+                    "delivery",
+                ],
+            ),
             ("type", &["text", "element", "delivery"]),
-            ("key", &["name", "hold_ms", "repeat", "gap_ms", "verify", "delivery"]),
+            (
+                "key",
+                &["name", "hold_ms", "repeat", "gap_ms", "verify", "delivery"],
+            ),
             ("set_value", &["element", "text", "expect_fp", "delivery"]),
             ("move_window", &["x", "y", "delivery"]),
             ("resize_window", &["width", "height", "delivery"]),
             (
                 "wait_for",
                 &[
-                    "kind", "selector", "title", "hwnd", "window", "element", "expect_fp", "state",
-                    "timeout_ms", "poll_ms", "delivery",
+                    "kind",
+                    "selector",
+                    "title",
+                    "hwnd",
+                    "window",
+                    "element",
+                    "expect_fp",
+                    "state",
+                    "timeout_ms",
+                    "poll_ms",
+                    "delivery",
                 ],
             ),
         ];
         for (typ, keys) in expect {
             let props = by(typ)["properties"].as_object().expect("properties");
             for k in *keys {
-                assert!(props.contains_key(*k), "{typ} schema must declare handler-read {k}");
+                assert!(
+                    props.contains_key(*k),
+                    "{typ} schema must declare handler-read {k}"
+                );
             }
             for k in props.keys() {
                 assert!(
@@ -1815,8 +1867,17 @@ mod tests {
                 );
             }
         }
-        let root = t["inputSchema"]["properties"].as_object().expect("do properties");
-        for k in ["focus_guard", "compact", "settle_ms", "dry_run", "target", "actions"] {
+        let root = t["inputSchema"]["properties"]
+            .as_object()
+            .expect("do properties");
+        for k in [
+            "focus_guard",
+            "compact",
+            "settle_ms",
+            "dry_run",
+            "target",
+            "actions",
+        ] {
             assert!(root.contains_key(k), "do schema must declare {k}");
         }
     }
@@ -1855,12 +1916,18 @@ mod tests {
             let d = t["description"].as_str().expect("description");
             let sentences = d.matches('.').count();
             assert_eq!(sentences, 1, "{name} description must be one sentence: {d}");
-            assert!(d.ends_with('.'), "{name} description must end with a period: {d}");
+            assert!(
+                d.ends_with('.'),
+                "{name} description must end with a period: {d}"
+            );
         }
         let lw: Value =
             serde_json::from_str(crate::schemas::TOOL_LIST_WINDOWS).expect("list_windows");
         assert!(
-            lw["inputSchema"]["properties"].as_object().unwrap().is_empty(),
+            lw["inputSchema"]["properties"]
+                .as_object()
+                .unwrap()
+                .is_empty(),
             "list_windows takes no arguments in the lite surface"
         );
     }
@@ -1875,7 +1942,9 @@ mod tests {
             .and_then(|s| s.get("properties"))
             .and_then(|p| p.as_object())
             .expect("elements inputSchema.properties");
-        for k in ["title", "hwnd", "detail", "role", "name", "visible", "region"] {
+        for k in [
+            "title", "hwnd", "detail", "role", "name", "visible", "region",
+        ] {
             assert!(props.contains_key(k), "elements schema needs {k}");
         }
         assert_eq!(

@@ -297,14 +297,20 @@ fn do_actions_schema_declares_all_lite_types() {
             "variant must require type, got: {v:?}"
         );
     }
-    for gone in ["desktop", "background", "background_args", "allow_foreground", "allow_cursor", "allow_clipboard"] {
+    for gone in [
+        "desktop",
+        "background",
+        "background_args",
+        "allow_foreground",
+        "allow_cursor",
+        "allow_clipboard",
+    ] {
         assert!(
             schema["properties"].get(gone).is_none(),
             "do schema must not declare the removed {gone} argument"
         );
     }
 }
-
 
 fn quoted_before(fragment: &str, marker: &str) -> Vec<String> {
     let mut found = Vec::new();
@@ -337,7 +343,9 @@ fn runtime_verb_set_matches_tool_do_schema_both_directions() {
         .find("fn action_allowed_keys")
         .expect("burst must declare action_allowed_keys");
     let after = &prod[start..];
-    let end = after.find("\nfn base_entry").expect("action_allowed_keys body");
+    let end = after
+        .find("\nfn base_entry")
+        .expect("action_allowed_keys body");
     let body = &after[..end];
     let mut allowed: Vec<String> = Vec::new();
     for line in body.lines() {
@@ -369,9 +377,18 @@ fn runtime_verb_set_matches_tool_do_schema_both_directions() {
         "burst dispatch verbs must equal TOOL_DO variants in both directions"
     );
     for alias in ["move", "resize"] {
-        assert!(!allowed.iter().any(|v| v == alias), "{alias} must not be allowed");
-        assert!(!dispatch.iter().any(|v| v == alias), "{alias} must not dispatch");
-        assert!(!schema_types.iter().any(|v| v == alias), "{alias} must not be declared");
+        assert!(
+            !allowed.iter().any(|v| v == alias),
+            "{alias} must not be allowed"
+        );
+        assert!(
+            !dispatch.iter().any(|v| v == alias),
+            "{alias} must not dispatch"
+        );
+        assert!(
+            !schema_types.iter().any(|v| v == alias),
+            "{alias} must not be declared"
+        );
     }
 }
 
@@ -405,7 +422,6 @@ fn move_resize_verbs_live_in_do_lite() {
     }
 }
 
-
 #[test]
 fn screenshot_schema_states_real_bounds() {
     let tools = list_tools();
@@ -435,10 +451,7 @@ fn screenshot_schema_states_real_bounds() {
         region.contains("\"maxItems\":4") || region.contains("\"maxItems\": 4"),
         "region must declare length 4, got: {region}"
     );
-    for (k, want) in [
-        ("grid", "boolean"),
-        ("allow_crop_fallback", "boolean"),
-    ] {
+    for (k, want) in [("grid", "boolean"), ("allow_crop_fallback", "boolean")] {
         let s = serde_json::to_string(&schema["properties"][k]).unwrap();
         assert!(
             s.contains(want),
@@ -478,7 +491,6 @@ fn capture_defaults_are_jpeg_and_bounded() {
         "screenshot.max_px must default to 800"
     );
 }
-
 
 #[test]
 fn elements_schema_requires_a_target() {
@@ -771,7 +783,6 @@ fn the_lite_surface_keeps_the_load_bearing_claims() {
         );
     }
 }
-
 
 #[test]
 fn the_fingerprint_prose_names_the_fingerprint() {

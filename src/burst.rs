@@ -7,16 +7,13 @@
 
 use crate::cap::resolve_selector;
 use crate::shot::element_model;
-use crate::{
-    enum_child_windows, py_repr_str, py_repr_value, py_round_n, wrapped_text,
-};
+use crate::{enum_child_windows, py_repr_str, py_repr_value, py_round_n, wrapped_text};
 use serde_json::{Map, Value};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
-
 
 const BG_NOTE: &str = "background PostMessage delivery is best-effort: it is NOT honoured by every app and is never equivalent to foreground input.";
 const MAX_CLICK_COUNT: i64 = 100;
@@ -75,7 +72,6 @@ fn budget_stop(
     );
     d
 }
-
 
 fn target_refusal_blocks(e: &crate::target::TargetError) -> String {
     let text = crate::py_dumps(&Value::Object(e.to_map()));
@@ -226,7 +222,6 @@ fn sleep_cancellable(ms: u64) -> bool {
     crate::cancel::cancelled()
 }
 
-
 fn utf16_units(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
@@ -298,7 +293,6 @@ fn vk_of(name: &str) -> Result<KeyCode, String> {
     Err(format!("unknown key name \"{name}\""))
 }
 
-
 pub(crate) const MAX_CLIP_CHARS: usize = 1_048_576;
 
 fn check_clip_len(n_chars: usize) -> Result<(), String> {
@@ -309,7 +303,6 @@ fn check_clip_len(n_chars: usize) -> Result<(), String> {
     }
     Ok(())
 }
-
 
 const MSG_COORD_MIN: i64 = -32768;
 const MSG_COORD_MAX: i64 = 32767;
@@ -463,10 +456,18 @@ fn frame_diff(before: &crate::cap::Img, after: &crate::cap::Img) -> (i64, Option
             changed += 1;
             let x = (p % before.w as usize) as i64;
             let y = (p / before.w as usize) as i64;
-            if x < x0 { x0 = x; }
-            if y < y0 { y0 = y; }
-            if x > x1 { x1 = x; }
-            if y > y1 { y1 = y; }
+            if x < x0 {
+                x0 = x;
+            }
+            if y < y0 {
+                y0 = y;
+            }
+            if x > x1 {
+                x1 = x;
+            }
+            if y > y1 {
+                y1 = y;
+            }
         }
     }
     let _ = w;
@@ -1201,7 +1202,6 @@ type MatchOut = (
     Option<Vec<Map<String, Value>>>,
 );
 
-
 fn entry_str(e: &Map<String, Value>, key: &str) -> String {
     match e.get(key) {
         Some(Value::String(s)) => s.clone(),
@@ -1504,10 +1504,9 @@ fn win32_preflight(entry: &Map<String, Value>) -> Result<HWND, String> {
     let root = entry.get("win").and_then(|v| v.as_i64()).unwrap_or(0);
     let path = entry_str(entry, "path");
     let seg = path.split('.').next().unwrap_or("0");
-    let idx = py_int(&Value::String(seg.to_string()))
-        .map_err(|e| format!("win32-click failed: {e}"))?;
-    let kids =
-        enum_child_windows(root as HWND).map_err(|e| format!("win32-click failed: {e}"))?;
+    let idx =
+        py_int(&Value::String(seg.to_string())).map_err(|e| format!("win32-click failed: {e}"))?;
+    let kids = enum_child_windows(root as HWND).map_err(|e| format!("win32-click failed: {e}"))?;
     if idx < 0 || idx >= kids.len() as i64 {
         return Err(format!("Win32 path {} went stale", py_repr_str(&path)));
     }
@@ -1536,8 +1535,7 @@ fn dry_invoke_check(
     if expand_req.is_some() && backend != "uia" {
         return Err((
             crate::gate::BACKGROUND_UNAVAILABLE.to_string(),
-            "invoke state needs the UIA backend (Win32 fallback has no ExpandCollapse)"
-                .to_string(),
+            "invoke state needs the UIA backend (Win32 fallback has no ExpandCollapse)".to_string(),
         ));
     }
     if expand_req.is_none() && backend != "uia" {
@@ -1841,13 +1839,7 @@ fn action_allowed_keys(typ: &str) -> Option<&'static [&'static str]> {
         ],
         "type" => &["type", "text", "element", "delivery"],
         "key" => &[
-            "type",
-            "name",
-            "hold_ms",
-            "repeat",
-            "gap_ms",
-            "verify",
-            "delivery",
+            "type", "name", "hold_ms", "repeat", "gap_ms", "verify", "delivery",
         ],
         "set_value" => &["type", "element", "text", "expect_fp", "delivery"],
         "move_window" => &["type", "x", "y", "delivery"],
@@ -1878,7 +1870,6 @@ fn base_entry(index: usize, typ: &Value, ok: bool, ms: f64) -> Map<String, Value
     m.insert("ms".to_string(), Value::from(ms));
     m
 }
-
 
 fn expand_arg(v: Option<&Value>) -> Result<Option<bool>, String> {
     match v {
@@ -2276,7 +2267,11 @@ pub fn do_burst(args: &DoArgs) -> String {
                 let is_resize = typ == "resize_window";
                 let parse_i = |k: &str| -> Result<i32, String> {
                     match ad.get(k) {
-                        Some(v) => py_int(v).map_err(|_| format!("{k} must be an int")).and_then(|n| i32::try_from(n).map_err(|_| format!("{k} out of range"))),
+                        Some(v) => py_int(v)
+                            .map_err(|_| format!("{k} must be an int"))
+                            .and_then(|n| {
+                                i32::try_from(n).map_err(|_| format!("{k} out of range"))
+                            }),
                         None => Err(format!("{k} required")),
                     }
                 };
@@ -2286,7 +2281,10 @@ pub fn do_burst(args: &DoArgs) -> String {
                 m.insert("target_hwnd".to_string(), Value::from(tgt));
                 let res: Result<(), String> = (|| {
                     if tgt == 0 {
-                        return Err("target_required: move_window/resize_window needs a locked target".to_string());
+                        return Err(
+                            "target_required: move_window/resize_window needs a locked target"
+                                .to_string(),
+                        );
                     }
                     if is_resize {
                         let w = parse_i("width")?;
@@ -2297,7 +2295,18 @@ pub fn do_burst(args: &DoArgs) -> String {
                         if dry_run {
                             return Ok(());
                         }
-                        if unsafe { SetWindowPos(hw, std::ptr::null_mut(), 0, 0, w, h, SWP_NOMOVE | SWP_NOACTIVATE) } == 0 {
+                        if unsafe {
+                            SetWindowPos(
+                                hw,
+                                std::ptr::null_mut(),
+                                0,
+                                0,
+                                w,
+                                h,
+                                SWP_NOMOVE | SWP_NOACTIVATE,
+                            )
+                        } == 0
+                        {
                             return Err("SetWindowPos failed".to_string());
                         }
                     } else {
@@ -2306,7 +2315,18 @@ pub fn do_burst(args: &DoArgs) -> String {
                         if dry_run {
                             return Ok(());
                         }
-                        if unsafe { SetWindowPos(hw, std::ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE) } == 0 {
+                        if unsafe {
+                            SetWindowPos(
+                                hw,
+                                std::ptr::null_mut(),
+                                x,
+                                y,
+                                0,
+                                0,
+                                SWP_NOSIZE | SWP_NOACTIVATE,
+                            )
+                        } == 0
+                        {
                             return Err("SetWindowPos failed".to_string());
                         }
                     }
@@ -2517,8 +2537,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     }
                 }
                 if !ok_v {
-                    let timed_out =
-                        verr.as_deref().is_some_and(|e| e.contains("uia_timeout"));
+                    let timed_out = verr.as_deref().is_some_and(|e| e.contains("uia_timeout"));
                     let (code, error) = activation_failure(verr, centre, &entry);
                     d.insert("ok".to_string(), Value::from(false));
                     d.insert("code".to_string(), Value::from(code));
@@ -2835,7 +2854,10 @@ pub fn do_burst(args: &DoArgs) -> String {
                     if changed < 0 {
                         d.insert("ok".to_string(), Value::from(false));
                         d.insert("effect".to_string(), Value::from("unverified"));
-                        d.insert("error".to_string(), Value::from("error: size_mismatch: capture size changed during verify"));
+                        d.insert(
+                            "error".to_string(),
+                            Value::from("error: size_mismatch: capture size changed during verify"),
+                        );
                     } else {
                         d.insert(
                             "effect".to_string(),
@@ -3121,8 +3143,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     if want_ms > left_ms {
                         m.insert("timeout_ms".to_string(), Value::from(left_ms.max(0)));
                     }
-                    let element_wait =
-                        m.get("kind").and_then(|k| k.as_str()) == Some("element");
+                    let element_wait = m.get("kind").and_then(|k| k.as_str()) == Some("element");
                     let no_window = !matches!(
                         m.get("window"),
                         Some(v) if py_truthy(v) && !py_str(v).trim().is_empty()
@@ -3174,7 +3195,10 @@ pub fn do_burst(args: &DoArgs) -> String {
                 return Ok(Some(d));
             }
             let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-            m.insert("code".to_string(), Value::from(crate::gate::UNSUPPORTED_VERB));
+            m.insert(
+                "code".to_string(),
+                Value::from(crate::gate::UNSUPPORTED_VERB),
+            );
             m.insert(
                 "error".to_string(),
                 Value::from(crate::gate::unsupported_verb(&py_str(&typ_v)).text()),
@@ -3452,7 +3476,10 @@ mod tests {
             "the real delivery error, not geometry: {r}"
         );
         let err = r["error"].as_str().unwrap_or("");
-        assert!(err.contains("not invokable"), "names the real reason: {err}");
+        assert!(
+            err.contains("not invokable"),
+            "names the real reason: {err}"
+        );
         assert_eq!(r["via"], Value::from("none"), "{r}");
         let (down, up, ..) = crate::fixture::msg_counts();
         assert_eq!((down, up), (0, 0), "no button message may be delivered");
@@ -3789,7 +3816,6 @@ mod tests {
         );
     }
 
-
     #[test]
     fn move_window_without_target_refuses_target_required() {
         for action in [
@@ -3891,7 +3917,6 @@ mod tests {
         println!("POSTED_KEY_DRY_RUN_OK delivered=posted effect=unverified");
     }
 
-
     #[test]
     fn bg_click_count_bound_rejected_before_post() {
         let mut a = Map::new();
@@ -3907,7 +3932,6 @@ mod tests {
         );
     }
 
-
     #[test]
     fn check_clip_len_bounds() {
         assert!(check_clip_len(0).is_ok());
@@ -3918,7 +3942,6 @@ mod tests {
             "over-cap text must name the bound, got: {e}"
         );
     }
-
 
     #[test]
     fn burst_over_the_action_cap_is_a_typed_refusal() {
@@ -4756,8 +4779,14 @@ mod tests {
             Some(true)
         );
         assert!(action_allowed_keys("nope").is_none());
-        assert!(action_allowed_keys("move").is_none(), "move alias must not execute");
-        assert!(action_allowed_keys("resize").is_none(), "resize alias must not execute");
+        assert!(
+            action_allowed_keys("move").is_none(),
+            "move alias must not execute"
+        );
+        assert!(
+            action_allowed_keys("resize").is_none(),
+            "resize alias must not execute"
+        );
         for (typ, keys, want) in [
             (
                 "click",
@@ -4978,7 +5007,6 @@ mod tests {
         assert_eq!(payload["sendinput_calls"], Value::from(0));
         println!("HIDDEN_BYPASS_CLOSED_OK posted=3 sendinput=0");
     }
-
 
     #[test]
     fn live_target_post_delivers_without_stealing() {

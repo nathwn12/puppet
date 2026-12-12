@@ -332,7 +332,11 @@ fn instructions_state_the_coordinate_rule_and_refuse_the_escalation_path() {
             from = at + token.len();
         }
     }
-    for phrase in ["no focus steal", "no pointer move", "no foreground fallback"] {
+    for phrase in [
+        "no focus steal",
+        "no pointer move",
+        "no foreground fallback",
+    ] {
         assert!(
             instructions.contains(phrase),
             "instructions must state the no-steal invariant {phrase:?}: {instructions}"
@@ -383,12 +387,10 @@ fn the_contract_says_the_pointer_is_not_in_the_pixels() {
         .find(|r| r[0] == "pointer")
         .unwrap_or_else(|| panic!("LIMITS must carry the pointer claim, got: {instructions}"));
     let text = &claim[1];
-    for phrase in ["never in the pixels"] {
-        assert!(
-            text.contains(phrase),
-            "the pointer claim must state {phrase:?}: {text:?}"
-        );
-    }
+    assert!(
+        text.contains("never in the pixels"),
+        "the pointer claim must state \"never in the pixels\": {text:?}"
+    );
     assert!(
         instructions.contains(text.as_str()),
         "instructions must carry the pointer claim verbatim, got: {instructions}"
