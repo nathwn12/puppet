@@ -1,43 +1,43 @@
 #!/usr/bin/env node
 'use strict';
-//
-// puppet-mcp launcher.
-//
-// Published package model (see docs/PUBLISHING.md): this tarball holds ONLY
-// this launcher plus the pinned server manifest (engine-manifest.json).
-// It holds NO server bytes and NO `os` field. Its only `scripts` are the
-// global-install guards (preinstall/postinstall refuse `npm i -g` so a
-// global copy can never shadow a pinned `npx` run); no download happens
-// at install time.
-// npm 12 blocks dependency install scripts by default (measured
-// `allow-scripts=false`), and npx has no project package.json for
-// `allowScripts` to consult, so a postinstall download would silently never
-// run. Everything is therefore acquired on first RUN by the code below.
-//
-// Provisioning, one cache, verified:
-//   - The server (manifest runtime.archive) ships INSIDE this npm tarball at
-//     bin/<archive.name>: npm is the release, no GitHub page exists. Versions
-//     published before the tarball carried a bundle fall back to the tagged
-//     Release URL their manifest pinned. Either way the launcher verifies zip
-//     sha256+size BEFORE extraction, extracts
-//     atomically (staging dir, then rename) into
-//     %LOCALAPPDATA%\puppet\engine\<serverVersion>-<bundleSha8>\, verifies
-//     the server binary against the manifest, writes a .ready marker, and is
-//     reused on later runs (re-verified each time). Any mismatch refuses and
-//     writes nothing.
-//   - The server (puppet.exe, no args = MCP stdio serve) spawns with stdio
-//     inherited. ALL launcher chatter goes to stderr; stdout belongs to the
-//     MCP channel. No stdout writes exist on the run path.
-//   - `--doctor` / `--print-manifest` is the no-network diagnostic: it
-//     prints the manifest plus the resolved cache path and exits 0. It
-//     returns BEFORE any fetch call (all fetch use lives in
-//     downloadToMemory, reachable only from ensureRuntime, which the
-//     diagnostic path never calls).
-//
-// Builtins only: node:fs, node:path, node:os, node:crypto,
-// node:child_process, node:zlib, and the global fetch (Node >= 22.14).
-// No dependencies, so the published tarball stays tiny and auditable.
-//
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -136,10 +136,10 @@ function shortHash(sha) {
   return isPlaceholderSha(sha) ? 'unpublished' : sha.toLowerCase().slice(0, 8);
 }
 
-// The built runtime zip is staged into bin/ before npm pack, and npm's files
-// whitelist already includes bin/. A strict name check keeps this lookup from
-// ever escaping the package directory. null means "an older published version
-// that has no bundled zip", whose manifest URL is the fallback.
+
+
+
+
 function bundledArchivePath(manifest) {
   const arc = manifest && manifest.runtime && manifest.runtime.archive;
   const name = arc && arc.name;
@@ -358,10 +358,10 @@ async function downloadToMemory(url) {
   return Buffer.from(await res.arrayBuffer());
 }
 
-// A cache path is claimed by the one atomic mkdir that creates it. There is no
-// owner record to observe and no stale-owner reclaim: a process that dies leaves
-// an unfinished path, and peers fail closed after a bounded wait with an explicit
-// recovery hint. Nothing ever deletes a path another process created.
+
+
+
+
 function cacheReadyTimeoutMs() {
   const raw = process.env[CACHE_READY_TIMEOUT_ENV];
   if (raw === undefined) return CACHE_READY_TIMEOUT_DEFAULT_MS;
@@ -374,7 +374,7 @@ async function waitForReadyCache(cacheDir, rt, manifest) {
   const deadline = Date.now() + cacheReadyTimeoutMs();
   for (;;) {
     if (targetReady(cacheDir, rt, manifest)) return true;
-    if (!fs.existsSync(cacheDir)) return false; // a failed creator cleared its own path
+    if (!fs.existsSync(cacheDir)) return false; 
     if (Date.now() >= deadline) {
       fail(`timed out waiting for ${cacheDir} to become ready; if no launcher owns it, remove that directory and retry`);
     }
@@ -401,7 +401,7 @@ async function ensureRuntime(manifest, cacheDir) {
         fs.readFileSync(markerPath, 'utf8');
         log(`cached engine at ${cacheDir} is invalid; re-provisioning.`);
       } catch {
-        /* no cache yet: the ordinary first-run path */
+        
       }
       return false;
     }
@@ -411,15 +411,15 @@ async function ensureRuntime(manifest, cacheDir) {
     log(`runtime cache ready (reused): ${cacheDir}`);
     return cacheDir;
   }
-  // The check above is a fast path: a published .ready cache is immutable, so
-  // warm reuse touches nothing. Below, the cache path itself is the claim: a
-  // peer never clears it, it only waits for the creator's ready marker.
+  
+  
+  
 
-  // Provisioning order: the explicit local-bundle override (diagnostics),
-  // then the zip bundled in this tarball (the normal, page-less path), then
-  // the manifest URL (only for versions published before the tarball carried
-  // a bundle). The size and sha256 checks below stay unconditional: any
-  // source that disagrees with the manifest is refused the same way.
+  
+  
+  
+  
+  
   const localBundle = process.env[RUNTIME_BUNDLE_OVERRIDE_ENV];
   let origin = 'download';
   let data;
@@ -470,18 +470,18 @@ async function ensureRuntime(manifest, cacheDir) {
       owns = true;
     } catch (err) {
       if (err.code !== 'EEXIST') throw err;
-      // A peer owns the path now. Wait for its marker; never clear its work.
+      
       if (await waitForReadyCache(cacheDir, rt, manifest)) {
         log(`runtime cache ready (adopted from a concurrent launcher): ${cacheDir}`);
         return cacheDir;
       }
-      // The creator removed its own path after a failure; claim it next round.
+      
     }
   }
   if (!owns) fail(`could not claim ${cacheDir} after repeated contention`);
 
-  // Only the creator writes here. The marker is published last, atomically, so
-  // a peer can only adopt a complete, verified cache.
+  
+  
   try {
     const names = extractZip(data, cacheDir);
     log(`extracted ${names.length} entries`);
@@ -495,8 +495,8 @@ async function ensureRuntime(manifest, cacheDir) {
     fs.renameSync(tmpMarker, path.join(cacheDir, '.ready'));
     log(`runtime cache ready (provisioned): ${cacheDir}`);
   } catch (err) {
-    // We created this path; clearing it cannot destroy a sibling's work.
-    try { fs.rmSync(cacheDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    
+    try { fs.rmSync(cacheDir, { recursive: true, force: true }); } catch {  }
     throw new Error(`provisioning failed (${err.message}); wrote nothing.`);
   }
   return cacheDir;
@@ -507,11 +507,11 @@ function runServer(cacheDir, manifest) {
   if (!fs.existsSync(exe)) {
     fail(`server binary missing after provisioning: ${exe}`);
   }
-  // Bare puppet with no args serves MCP over stdio (src/main.rs: the server
-  // path below the --version early-return). stdio is inherited so the child
-  // IS the MCP channel; the launcher writes nothing to stdout on this path.
-  // Ctrl+C reaches both processes on Windows (shared console), so no
-  // signal relay is needed; the exit code is forwarded below.
+  
+  
+  
+  
+  
   const child = spawn(exe, [], { stdio: 'inherit', env: { ...process.env } });
   child.on('error', (err) => fail(`cannot start ${exe}: ${err.message}`));
   child.on('exit', (code, signal) => {
@@ -540,9 +540,9 @@ async function main() {
     const known = new Set(['--doctor', '--print-manifest']);
     const unknown = args.filter((a) => !known.has(a));
     if (unknown.length > 0) usage(2, process.stderr);
-    printDoctor(manifest, pkgVersion); // exits 0; no network on this path by construction
+    printDoctor(manifest, pkgVersion); 
   }
-  // Every known flag returns above; anything left is unknown.
+  
   if (args.length > 0) usage(2, process.stderr);
 
   if (process.platform !== 'win32' && process.env[PLATFORM_OVERRIDE_ENV] !== '1') {
@@ -556,8 +556,8 @@ async function main() {
   if (runtime.dir.startsWith('<unresolvable>')) {
     fail(`cannot resolve runtime cache dir: ${runtime.notes.join('; ')}. Set ${RUNTIME_CACHE_OVERRIDE_ENV} to an absolute directory.`);
   }
-  // Fail closed BEFORE any download or spawn: a stale cache path (e.g. via
-  // override) or a mispublished manifest refuses here, never runs.
+  
+  
   assertVersionMatch(pkgVersion, manifest, runtime.dir);
   const readyRuntime = await ensureRuntime(manifest, runtime.dir);
   runServer(readyRuntime, manifest);
@@ -567,8 +567,8 @@ if (require.main === module) {
   main().catch((err) => fail(err && err.message ? err.message : String(err)));
 }
 
-// Exported for the tests only: requiring this file must NOT run the launcher
-// (it would provision and spawn a server as a side effect of an import).
+
+
 module.exports = {
   targetReady,
   checkFile,

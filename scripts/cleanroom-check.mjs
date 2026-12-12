@@ -68,7 +68,7 @@ function missingScratchDirs(world) {
 function destroyScratchWorld(world) {
   try {
     rmSync(world.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  } catch { /* ignore */ }
+  } catch {  }
 }
 
 function runSelfCheck() {
@@ -191,7 +191,7 @@ function boot(command) {
     let stderr = "";
     child.stderr.on("data", (d) => { stderr += d.toString(); });
     const timer = setTimeout(() => {
-      try { child.kill("SIGKILL"); } catch { /* ignore */ }
+      try { child.kill("SIGKILL"); } catch {  }
       resolveBoot({ code: null, stderr, ms: Date.now() - start, timedOut: true });
     }, BOOT_TIMEOUT_MS);
     child.on("error", (err) => {
@@ -219,9 +219,9 @@ let readyPresent = false;
 let bootMs = null;
 let bootCode = null;
 try {
-  let binCommand; // command string that runs the bin (no args)
-  let expected; // expected version string
-  let manifest; // { runtime: { archive, server: { name, sha256, size } }, serverVersion }
+  let binCommand; 
+  let expected; 
+  let manifest; 
 
   const missing = missingScratchDirs(world);
   if (missing.length > 0) {
@@ -250,7 +250,7 @@ try {
             if (cand && typeof cand.version === "string" && cand.bin) { pkgDir = join(appDir, "node_modules", e.name); break; }
           }
         }
-      } catch { /* ignore */ }
+      } catch {  }
     }
     if (!pkgDir || !existsSync(join(pkgDir, "package.json"))) {
       fail("install", "installed package dir not found under app/node_modules");

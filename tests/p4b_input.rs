@@ -1,11 +1,3 @@
-//! P4b input coverage: the key and move_window schema stays declared, the
-//! removed scroll verb refuses with `unsupported_verb`, and the removed
-//! `background` argument is rejected.
-//!
-//! The schema assertions run everywhere (no desktop touch). The live tests
-//! are gated by PUPPET_LIVE_DESKTOP=1 and use the dedicated fixture app
-//! (`src/bin/puppet_fixture_app` in `p4c` mode); they never send owner input.
-
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};

@@ -1,25 +1,14 @@
 use serde_json::{Map, Value};
 
-/// `delivery:"sendinput"` or `allow_foreground:true` was asked for: the
-/// background-only policy forbids every foreground act (SendInput,
-/// SetForegroundWindow, focus, maximize) — the owner may be playing a
-/// fullscreen game, so puppet works purely in the background or says it
-/// cannot. Nothing was sent.
 pub const NO_FOREGROUND_POLICY: &str = "no_foreground_policy";
-/// A pointer act was asked for (`move`, or a click that needs a real
-/// cursor): the background-only policy never moves the owner's pointer.
-/// Posted mouse messages to a locked target stay available. Nothing was sent.
+
 pub const NO_CURSOR_POLICY: &str = "no_cursor_policy";
 pub const BACKGROUND_UNAVAILABLE: &str = "background_unavailable";
-/// An element matched, but it has no on-screen rectangle, so there is no
-/// pixel to aim at. Typed so a caller can tell it apart from "no such
-/// control" and fix it by scrolling the control into view or using invoke.
+
 pub const OFFSCREEN_ELEMENT: &str = "offscreen_element";
 pub const TARGET_REQUIRED: &str = "target_required";
 pub const UNSUPPORTED_VERB: &str = "unsupported_verb";
 
-/// Which delivery path a verb takes. There is no foreground/input
-/// variant: every acting verb is background-only or refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
     Uia,
@@ -27,7 +16,6 @@ pub enum Delivery {
     None,
 }
 
-/// Typed gate refusal, rendered as `"<code>: <message>"`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GateError {
     pub code: &'static str,
@@ -90,22 +78,14 @@ fn background_refusal(verb: &str, why: &str) -> GateError {
     }
 }
 
-/// The flags a call carries, and whether it named a target. The flags
-/// survive in the schema so old callers get a typed refusal instead of an
-/// "unexpected keyword" error — but no flag buys an injection: `decide`
-/// never consults them for delivery.
 #[derive(Clone, Copy, Debug)]
 pub struct Gate {
     pub has_target: bool,
     pub allow_foreground: bool,
     pub allow_cursor: bool,
-    /// Retained for schema compatibility; `clipboard_set` is refused whether
-    /// or not it is set.
+
     pub allow_clipboard: bool,
-    /// True only for `desktop:"hidden"`: a private desktop the server created
-    /// for one launched program. Posted keyboard to the hidden desktop stays
-    /// available (no owner session to desync there); the owner's desktop is
-    /// posted-to only with a locked target.
+
     pub private_desktop: bool,
 }
 
@@ -120,26 +100,16 @@ impl Gate {
         }
     }
 
-    /// Retained for schema compatibility; no flag buys a clipboard write.
     pub fn allow_clipboard(mut self, allow: bool) -> Self {
         self.allow_clipboard = allow;
         self
     }
 
-    /// Mark this call as driving a PRIVATE desktop (the server's own hidden
-    /// desktop), where posted keyboard to the launched program stays
-    /// available.
     pub fn private_desktop(mut self, private: bool) -> Self {
         self.private_desktop = private;
         self
     }
 
-    /// Decide the delivery path for one action, or refuse before acting.
-    /// Background-only: delivery is posted/UIA to a locked target, or a
-    /// typed refusal. There is no foreground/input path to unlock.
-    ///
-    /// `has_coords`: x/y supplied. `has_element`: an element selector
-    /// supplied.
     pub fn decide(
         &self,
         verb: &str,

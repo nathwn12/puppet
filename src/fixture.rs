@@ -14,7 +14,6 @@ static MSG_KEYDOWN: AtomicU64 = AtomicU64::new(0);
 static MSG_CHAR: AtomicU64 = AtomicU64::new(0);
 static MSG_WHEEL: AtomicU64 = AtomicU64::new(0);
 
-/// Zero the posted-message counters (test-only).
 pub fn reset_msg_counts() {
     MSG_MOUSEDOWN.store(0, Ordering::SeqCst);
     MSG_MOUSEUP.store(0, Ordering::SeqCst);
@@ -24,8 +23,6 @@ pub fn reset_msg_counts() {
     MSG_WHEEL.store(0, Ordering::SeqCst);
 }
 
-/// `(mousedown, mouseup, mousemove, keydown, char)` counts since the reset.
-/// Wheel messages are counted separately by `wheel_count`.
 pub fn msg_counts() -> (u64, u64, u64, u64, u64) {
     (
         MSG_MOUSEDOWN.load(Ordering::SeqCst),
@@ -36,7 +33,6 @@ pub fn msg_counts() -> (u64, u64, u64, u64, u64) {
     )
 }
 
-/// WM_MOUSEWHEEL / WM_MOUSEHWHEEL messages received since the reset.
 pub fn wheel_count() -> u64 {
     MSG_WHEEL.load(Ordering::SeqCst)
 }
@@ -50,9 +46,6 @@ fn bump_swallowed(hwnd: HWND) {
     *m.entry(hwnd as isize).or_insert(0) += 1;
 }
 
-/// Keys this EDIT has swallowed since the last reset. Non-zero means REAL
-/// input arrived at that control while it held focus (the UIA provider
-/// focuses a control to write it), and the guard refused it.
 pub fn swallowed_key_count(hwnd: HWND) -> u64 {
     let m = SWALLOWED_KEYS.lock().unwrap_or_else(|e| e.into_inner());
     *m.get(&(hwnd as isize)).unwrap_or(&0)
@@ -65,20 +58,6 @@ pub fn reset_swallowed_keys(hwnd: HWND) {
 
 static OLD_EDIT_PROC: AtomicUsize = AtomicUsize::new(0);
 
-/// Guard installed on the fixture EDIT.
-///
-/// Why: `ValuePattern.SetValue` is performed by the UIA provider, which
-/// FOCUSES the target control first. The fixture window is off-screen and is
-/// never activated by the tool, but while that focus is held, keystrokes the
-/// OWNER types on the machine land in this control and are inserted at the
-/// caret (measured: characters prepend, e.g. "xyz" -> "wwwxyz"). A test that
-/// reads the control after a write then sees the owner's characters and
-/// cannot tell them from a product defect.
-///
-/// The provider writes with WM_SETTEXT / EM_SETTEXTEX, never with key
-/// messages (pinned by `value_pattern_set_value_replaces_without_keystrokes`),
-/// so swallowing the typing path removes the environmental variable without
-/// changing what SetValue does — the strict read-back assertion stays.
 unsafe extern "system" fn guarded_edit_wndproc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isize {
     match msg {
         0x0100 | 0x0101 | 0x0102 | 0x0104 | 0x0105 | 0x0109 | 0x0300 | 0x0302 | 0x0303 => {
@@ -221,8 +200,6 @@ impl Fixture {
         self.button
     }
 
-    /// Create the fixture and wait until the pump thread reports HWNDs.
-    /// Panics on failure (test-only).
     pub fn new() -> Self {
         let seq = FIXTURE_SEQ.fetch_add(1, Ordering::SeqCst);
         let pid = std::process::id();
@@ -348,7 +325,6 @@ impl Fixture {
         f
     }
 
-    /// Read the writable EDIT's current window text (proves SetValue landed).
     pub fn edit_text(&self) -> String {
         unsafe {
             let mut buf = vec![0u16; 512];
@@ -360,45 +336,23 @@ impl Fixture {
         }
     }
 
-    /// HWND validity probe (IsWindow != 0 while alive).
     pub fn is_alive(&self) -> bool {
         unsafe { IsWindow(self.hwnd) != 0 }
     }
 }
 
-/// Current foreground window as `i64` (`0` when the session has none,
-/// e.g. a headless CI runner with no interactive desktop).
 pub fn foreground_now() -> i64 {
     unsafe { GetForegroundWindow() as i64 }
 }
 
-/// Serializes every test that touches the real desktop.
-///
-/// A test binary runs its tests on parallel threads by default, while the
-/// fixture counters above, `GetForegroundWindow`/`GetCursorPos`, and the UIA
-/// provider's focus-on-SetValue behaviour are process-wide. Without this lock
-/// one live test observes a sibling's window, focus, counter bump or posted
-/// message (CI run 41311923165 died exactly this way). Every test that creates
-/// a fixture or message window, posts messages, or measures the
-/// foreground/cursor holds the guard for its whole body, so parallel execution
-/// is safe by construction.
 static DESKTOP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// RAII hold on the desktop lock; released when the test body ends.
 pub struct DesktopGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
 
-/// Acquire the process-wide desktop lock for a whole test body. Poison
-/// tolerant: one failed sibling must not turn every later live test red.
 pub fn desktop() -> DesktopGuard {
     DesktopGuard(DESKTOP_LOCK.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// A MESSAGE-ONLY fixture window: created with `HWND_MESSAGE` as its parent,
-/// so it is never visible, never on the taskbar, never activatable — the
-/// harshest case for background delivery. It has no children, so a posted
-/// key lands in its own WndProc (the counters above see it). Used by the
-/// no-steal tests to prove PostMessage click AND key delivery without a
-/// single pixel on screen.
 pub struct MessageWindow {
     hwnd: HWND,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -486,7 +440,7 @@ impl Drop for MessageWindow {
         }
     }
 }
-/// Foreground-session verdict for environment-independent tests.
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum FgVerdict {
     SkipNoSession,
@@ -494,9 +448,6 @@ pub enum FgVerdict {
     Changed(i64, i64),
 }
 
-/// Decide the "tool must not change the foreground window" contract
-/// without asserting, so both outcomes stay testable: a headless session
-/// (`before == 0`) yields `SkipNoSession`, never a failure.
 pub fn fg_verdict(before: i64, after: i64) -> FgVerdict {
     if before == 0 {
         FgVerdict::SkipNoSession
@@ -507,10 +458,6 @@ pub fn fg_verdict(before: i64, after: i64) -> FgVerdict {
     }
 }
 
-/// True when `hwnd` is the fixture top-level window or one of its
-/// descendants (e.g. the EDIT child a UIA `SetValue` briefly focuses).
-/// `GetForegroundWindow` was observed returning the child EDIT itself, so
-/// both levels count as tool-owned.
 pub fn is_owned_window(fixture_top: i64, hwnd: i64) -> bool {
     if hwnd == 0 || fixture_top == 0 {
         return false;
@@ -526,7 +473,6 @@ pub fn is_owned_window(fixture_top: i64, hwnd: i64) -> bool {
     }
 }
 
-/// Owning PID of a window (`None` when unreadable).
 pub fn pid_of_window(hwnd: i64) -> Option<u32> {
     if hwnd == 0 {
         return None;
@@ -542,25 +488,16 @@ pub fn pid_of_window(hwnd: i64) -> Option<u32> {
     }
 }
 
-/// Every window the test harness owns for one test body, and the ownership
-/// oracle the foreground gate asks.
-///
-/// Under `desktop()` only one live test runs at a time, so a window owned by
-/// this process is ours to answer for: an activation onto one of them IS the
-/// harness taking the foreground — the defect the no-steal gate guards. A
-/// window owned by anybody else cannot be attributed to us.
 #[derive(Debug, Default)]
 pub struct OwnedWindows {
     tops: Vec<i64>,
 }
 
 impl OwnedWindows {
-    /// An empty set: only the owning-process rule applies.
     pub fn new() -> Self {
         OwnedWindows { tops: Vec::new() }
     }
 
-    /// Register a top-level window (its descendants count as owned).
     pub fn with_top(mut self, hwnd: i64) -> Self {
         if hwnd != 0 {
             self.tops.push(hwnd);
@@ -568,7 +505,6 @@ impl OwnedWindows {
         self
     }
 
-    /// Register a fixture: its top-level plus the EDIT/EDIT/button children.
     pub fn with_fixture(self, fx: &Fixture) -> Self {
         self.with_top(fx.hwnd_i64())
             .with_top(fx.edit() as i64)
@@ -576,13 +512,10 @@ impl OwnedWindows {
             .with_top(fx.button() as i64)
     }
 
-    /// The registered tops, in registration order (for logs).
     pub fn tops(&self) -> &[i64] {
         &self.tops
     }
 
-    /// True when this process owns `hwnd`: a registered fixture top or one of
-    /// its descendants, or any window whose owning PID is this process.
     pub fn owns(&self, hwnd: i64) -> bool {
         if hwnd == 0 {
             return false;
@@ -593,10 +526,6 @@ impl OwnedWindows {
         pid_of_window(hwnd) == Some(std::process::id())
     }
 
-    /// One-line identity for logs and failure messages: handle (decimal and
-    /// hex), owning pid and module, class, title, liveness, and whether this
-    /// process owns it. Every foreground mismatch logs this for both ends so
-    /// the next flake is diagnosable from the test output alone.
     pub fn describe(&self, hwnd: i64) -> String {
         if hwnd == 0 {
             return "hwnd=0 (no foreground window)".to_string();
@@ -624,8 +553,6 @@ impl OwnedWindows {
     }
 }
 
-/// Verdict for one foreground sample against one test's window set. Pure, so
-/// the whole matrix is unit-tested without live HWNDs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FgOutcome {
     NoSession,
@@ -634,8 +561,6 @@ pub enum FgOutcome {
     External,
 }
 
-/// Decide one foreground sample. `owned` is `OwnedWindows::owns(sample)`:
-/// ownership is what separates a tool defect from an environment event.
 pub fn fg_outcome(before: i64, after: i64, owned: bool) -> FgOutcome {
     if before == 0 || after == 0 {
         FgOutcome::NoSession
@@ -648,31 +573,9 @@ pub fn fg_outcome(before: i64, after: i64, owned: bool) -> FgOutcome {
     }
 }
 
-/// How many foreground samples the post-op observation takes, and the gap
-/// between them. A harness activation is sticky (the activated window stays
-/// foreground until the next activation), so sample 0 already catches a real
-/// steal; the remaining samples exist to catch a steal that later churn would
-/// otherwise mask, and to widen the log while the desktop is busy. Sampling
-/// never turns a harness-owned foreground into a pass, and only runs on the
-/// mismatch path, so the happy path costs one sample.
 pub const FG_SAMPLES: usize = 5;
 const FG_SAMPLE_GAP: std::time::Duration = std::time::Duration::from_millis(20);
 
-/// Assert the harness did not take the foreground across an operation, and
-/// tell a harness steal apart from a third party taking focus:
-///
-/// 1. sample `GetForegroundWindow`; a harness-owned sample fails AT ONCE with
-///    both HWNDs and the new owner's module (the true defect: the tool
-///    activated one of its own windows);
-/// 2. a third-party sample is logged with both ends and becomes the fresh
-///    baseline — the harness is not answerable for another process's
-///    activation;
-/// 3. after `FG_SAMPLES` samples the last foreground must still not be ours.
-///
-/// The operation is NOT re-run: re-posting input would deliver it twice and
-/// corrupt the delivery counters the same test asserts on. Only the read-only
-/// observation repeats. No focus is manipulated and no window is touched
-/// outside the registered set.
 pub fn assert_foreground_held_owned(before: i64, owned: &OwnedWindows, what: &str) {
     assert_foreground_held_with(before, owned, what, foreground_now);
 }
@@ -752,24 +655,6 @@ fn assert_foreground_held_with(
     );
 }
 
-/// Enforce the foreground contract for a READ-ONLY or dry-run operation
-/// (zero-pixel `elements`, dry-run `set_value`): skip (no failure) when the
-/// environment provides no foreground session, or when the "before" window
-/// belongs to the test process itself (parallel sibling fixture: no user
-/// session to protect); otherwise allow a settle for transient churn and
-/// REPORT (never fail) when a tool-owned window is still activated.
-/// A foreground window the tool does not own (owner activity, transient
-/// shell windows) is reported, never attributed to the tool.
-///
-/// Determinism (headed CI, `cargo test` parallelism): these callers perform
-/// no input and cannot activate anything, but several fixtures live at once
-/// and Windows activation churn can land on — and stick to — a test-owned
-/// window with no fault of the tool under test (observed: `elements` left
-/// its own offscreen fixture foreground for the full 5 s settle on a
-/// headed runner). Attributing owned foreground to a read-only tool is a
-/// coin-flip, so this gate reports (`FG_OWN_CHURN`) instead of failing.
-/// Live-activation paths (real `SetValue`/invoke, which CAN yank focus)
-/// must use a different gate that can fail; they must not call this helper.
 pub fn check_foreground_left_clean(fixture_top: i64, before: i64, what: &str) {
     if before == 0 {
         println!("FG_SKIP: {what}: no foreground session (before=0); foreground assertion skipped");

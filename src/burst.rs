@@ -1,10 +1,3 @@
-//! `do` burst tool: queued input actions in one round-trip.
-//!
-//! Wire- and behavior-parity with `puppet.py:do` (2614-3418). Real-input
-//! paths (SendInput, focus changes, pixel-click fallback) are implemented
-//! for live use and marked `unconfirmed: real-input test needs owner
-//! permission` - never exercised by the headless parity harness.
-
 use crate::cap::resolve_selector;
 use crate::shot::element_model;
 use crate::{enum_child_windows, py_repr_str, py_repr_value, py_round_n, wrapped_text};
@@ -17,14 +10,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const BG_NOTE: &str = "background PostMessage delivery is best-effort: it is NOT honoured by every app and is never equivalent to foreground input.";
 const MAX_CLICK_COUNT: i64 = 100;
-/// Hard ceiling on one burst. Every action runs under the global input lock,
-/// so a huge batch can hold the desktop for hours; 256 is far past any real
-/// UI flow and small enough that a stuck burst is a bounded stall.
+
 pub const BURST_MAX_ACTIONS: usize = 256;
-/// Total wall-clock budget for one burst call. Checked before every action,
-/// inside every pacing loop (chunked `type` pacing, `key` hold/gap repeats)
-/// and against the trailing settle, so no sleep chain can hold the lock past
-/// it.
+
 pub const BURST_BUDGET: std::time::Duration = std::time::Duration::from_secs(300);
 const BUDGET_TEST_VAR: &str = "PUPPET_TEST_BURST_BUDGET_MS";
 const BUDGET_TEST_MIN: std::time::Duration = std::time::Duration::from_millis(500);
@@ -372,11 +360,6 @@ fn is_extended_vk(vk: u16) -> bool {
     )
 }
 
-/// lParam for one posted key message: repeat 1, scan code from
-/// `MapVirtualKeyW`, extended bit for the extended set, context code when
-/// Alt is held, previous-state + transition bits on key-up. Proven against
-/// a live PotPlayer: Space down is `1 | (0x39 << 16)` = `0x00390001`,
-/// Space up ORs bits 30/31 = `0xC0390001`.
 fn posted_key_lparam(vk: u16, keyup: bool, alt: bool) -> LPARAM {
     let sc = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } & 0xFF;
     let mut lp: u32 = 1 | (sc << 16);
@@ -1884,9 +1867,6 @@ fn expand_arg(v: Option<&Value>) -> Result<Option<bool>, String> {
     }
 }
 
-/// `do` call arguments. Explicit struct (not a 10-positional-args function)
-/// so every call site names what it is asking for: a target lock, and the
-/// two no-steal permissions the gate mints permits from.
 pub struct DoArgs<'a> {
     pub actions: &'a [Value],
     pub background: Option<String>,
@@ -1895,22 +1875,18 @@ pub struct DoArgs<'a> {
     pub settle_ms: i64,
     pub dry_run: bool,
     pub desktop: Option<String>,
-    /// Structured target lock: `{hwnd?,pid?,exe?,appId?,titleContains?,
-    /// className?}` or a selector string. Resolved once, revalidated before
-    /// every action.
+
     pub target: Option<Value>,
-    /// Explicit permission for the SendInput / SetForegroundWindow family.
+
     pub allow_foreground: bool,
-    /// Explicit permission to move the owner's pointer.
+
     pub allow_cursor: bool,
-    /// Explicit permission to overwrite the owner's global clipboard (a side
-    /// effect outside the target window).
+
     pub allow_clipboard: bool,
     pub compact: bool,
 }
 
 impl<'a> DoArgs<'a> {
-    /// Background-safe defaults: no target, no permissions.
     pub fn new(actions: &'a [Value]) -> Self {
         DoArgs {
             actions,
@@ -1928,7 +1904,6 @@ impl<'a> DoArgs<'a> {
         }
     }
 
-    /// Dry-run (assembles events, never injects).
     pub fn dry(actions: &'a [Value]) -> Self {
         DoArgs {
             dry_run: true,
@@ -1936,9 +1911,6 @@ impl<'a> DoArgs<'a> {
         }
     }
 
-    /// Test-only foreground batch (dry_run). The flags are retained for
-    /// schema compatibility but buy nothing: every injecting verb is
-    /// refused under the background-only policy.
     pub fn foreground(actions: &'a [Value]) -> Self {
         DoArgs {
             dry_run: true,
@@ -3418,10 +3390,7 @@ mod tests {
         let _g = crate::fixture::desktop();
         let fx = crate::fixture::Fixture::new();
         let hwnd = fx.hwnd_i64();
-        // Collapse every child in place: no control then has a pixel to aim
-        // at (UIA drops zero-size children, so the walk falls back to the
-        // win32 backend, which reports the same zero-area rects). This is the
-        // real class: a rect with no area, whichever backend measured it.
+
         for child in [fx.edit(), fx.edit_ro(), fx.button()] {
             let moved = unsafe {
                 windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos(
@@ -3681,10 +3650,6 @@ mod tests {
         assert!(vk_of("not_a_key_xyz").is_err());
     }
 
-    /// Posted-key lParam assembly: Space is the proven pair
-    /// (down `0x00390001`, up `0xC0390001`); F5 carries scan `0x3F` with no
-    /// extended bit; Right-arrow sets the extended bit; Alt selects the
-    /// SYSKEY variants.
     #[test]
     fn posted_key_lparam_assembly() {
         assert_eq!(posted_key_lparam(0x20, false, false) as u32, 0x00390001);
@@ -4103,7 +4068,7 @@ mod tests {
 
     #[test]
     fn overflow_string_rejected_with_shared_error() {
-        let v = serde_json::json!("9223372036854775808"); // i64::MAX + 1
+        let v = serde_json::json!("9223372036854775808");
         assert!(crate::is_int_overflow(&v));
         let err = py_int(&v).expect_err("MAX+1 must be rejected, never clamped");
         assert_eq!(err, crate::int_overflow_err(&v));
@@ -4335,16 +4300,6 @@ mod tests {
         assert_eq!(fx.edit_text(), "", "the EDIT must be untouched");
     }
 
-    /// ROOT-CAUSE REGRESSION: the fixture EDIT refuses real typing.
-    ///
-    /// `ValuePattern.SetValue` is performed by the UIA provider, which focuses
-    /// the control first; the off-screen fixture EDIT then holds keyboard
-    /// focus and the owner's keystrokes land in the document at the caret
-    /// (observed: "www" prepended to the written value, which made
-    /// `set_value_success_writes_and_never_echoes` fail on a real machine).
-    /// The fixture guard must make that impossible: inject the same messages
-    /// real typing sends and assert the document is untouched, while the
-    /// provider write still lands its exact value.
     #[test]
     fn fixture_edit_refuses_external_typing() {
         let _g = crate::fixture::desktop();
@@ -4356,7 +4311,7 @@ mod tests {
             for ch in ['w' as u16, 'w' as u16, 'w' as u16] {
                 PostMessageW(f.edit(), 0x0102, ch as usize, 1);
             }
-            PostMessageW(f.edit(), 0x0302, 0, 0); // WM_PASTE
+            PostMessageW(f.edit(), 0x0302, 0, 0);
             std::thread::sleep(std::time::Duration::from_millis(80));
         }
         assert_eq!(
@@ -4429,13 +4384,7 @@ mod tests {
         let _g = crate::fixture::desktop();
         let fg_before = crate::fixture::foreground_now();
         let (fx, bg, wpath, _ro) = edit_paths();
-        // Root-cause guard (fixture.rs): the UIA provider FOCUSES this EDIT to
-        // write it, so on a live machine the owner's keystrokes can land in it
-        // at the caret (observed: "www" prepended, making the read-back below
-        // fail for an environmental reason). The fixture refuses typing, so
-        // the control starts empty and the strict equality assertion is
-        // deterministic. Clearing is not needed and the assertion is NOT
-        // relaxed.
+
         assert_eq!(
             fx.edit_text(),
             "",
@@ -5632,17 +5581,6 @@ mod tests {
         assert_eq!(e.code, "target_gone", "{}", e.text());
     }
 
-    /// The check-then-act window, closed: the fingerprint is verified against
-    /// the snapshot, but the act re-resolves the path, so a re-render between
-    /// the two used to put a different control under the pattern call.
-    ///
-    /// This test mutates the tree *between* the two halves rather than before
-    /// the check (the p4c live test re-renders first, so the pre-activation
-    /// gate catches it and the window is never exercised): the button's
-    /// fingerprint is taken, the control is then renamed in place - same hwnd,
-    /// same path, different identity - and only then is the activation asked
-    /// to fire with the fingerprint that was verified. The act must refuse,
-    /// typed, instead of firing on the control that now sits at that path.
     #[test]
     fn an_activation_refuses_when_the_tree_moved_after_the_fingerprint_check() {
         if std::env::var("PUPPET_LIVE_DESKTOP").as_deref() != Ok("1") {

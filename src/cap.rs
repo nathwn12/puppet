@@ -255,11 +255,6 @@ pub fn resolve_selector(sel: &str) -> Resolve {
     }
 }
 
-/// The legacy `hwnd`/`title` arguments are the SAME selector grammar as
-/// `target`: `hwnd` -> `{hwnd}`, `title` -> `{titleContains}`. Routing them
-/// through `TargetSpec` is what gives the old verbs the full target lock
-/// (pid + process creation time + image + class, revalidated before acting)
-/// instead of a bare `IsWindow` check on a recyclable handle.
 pub fn legacy_spec(hwnd: Option<i64>, title: Option<&str>) -> Result<TargetSpec, TargetError> {
     if let Some(h) = hwnd {
         return Ok(TargetSpec {
@@ -282,9 +277,6 @@ pub fn legacy_spec(hwnd: Option<i64>, title: Option<&str>) -> Result<TargetSpec,
     })
 }
 
-/// Resolve a legacy `hwnd`/`title` pair to a full `TargetLock`, so a caller
-/// that used the old arguments still revalidates pid/creation time/image/class
-/// before every action and gets the typed `target_gone` on a recycled handle.
 pub fn lock_legacy(hwnd: Option<i64>, title: Option<&str>) -> Result<TargetLock, TargetError> {
     crate::target::lock(&legacy_spec(hwnd, title)?)
 }
@@ -292,7 +284,7 @@ pub fn lock_legacy(hwnd: Option<i64>, title: Option<&str>) -> Result<TargetLock,
 pub struct Img {
     pub w: i32,
     pub h: i32,
-    pub px: Vec<u8>, // RGB
+    pub px: Vec<u8>,
 }
 
 fn null_hwnd() -> HWND {
@@ -412,20 +404,12 @@ pub struct Verdict {
     pub mean: f64,
     pub var: f64,
     pub black_ratio: f64,
-    /// The largest channel value anywhere in the frame: what the blank rule
-    /// measured, reported so a partial-black frame is visibly measured rather
-    /// than silently passed.
+
     pub max_channel: u8,
 }
 
-/// The full-blank threshold: a frame whose largest channel value is under
-/// this is refused, and every capture reports the value it measured against
-/// it (W3.4).
 pub const BLANK_THRESHOLD: u8 = 8;
 
-/// The largest channel value in an image, in one pass (no thumbnail, no
-/// histogram): the measurement behind `blank_check` on a capture path that
-/// does not otherwise run the detector.
 pub fn max_channel_of(img: &Img) -> u8 {
     let mut hi = 0u8;
     for i in 0..(img.w as usize * img.h as usize) {
@@ -439,8 +423,6 @@ pub fn max_channel_of(img: &Img) -> u8 {
     hi
 }
 
-/// The `blank_check{max_channel,verdict,threshold}` object every successful
-/// capture reports (W3.4).
 pub fn blank_check_json(max_channel: u8) -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("max_channel".to_string(), Value::from(max_channel));
@@ -908,9 +890,6 @@ pub fn encode_jpeg(img: &Img, q: u8) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-/// Write already-encoded capture bytes to `path` (parent dirs created).
-/// `path` must be absolute; a write failure is a typed refusal, never a
-/// silent drop of the file half of the call.
 pub fn write_bytes_out(path: &str, bytes: &[u8], overwrite: bool) -> Result<(), String> {
     use std::io::Write as _;
     let p = std::path::Path::new(path);
@@ -946,7 +925,6 @@ pub fn write_bytes_out(path: &str, bytes: &[u8], overwrite: bool) -> Result<(), 
     Ok(())
 }
 
-/// The `out:{path,bytes,fmt}` payload object for a written capture.
 pub fn out_object(path: &str, bytes_len: usize, fmt: &str) -> Map<String, Value> {
     let mut o = Map::new();
     o.insert("path".to_string(), Value::from(path.to_string()));
@@ -965,7 +943,6 @@ fn nonuniform_scale(sw: i64, sh: i64, iw: i64, ih: i64) -> bool {
     (dx - dy).abs() * (sw.min(sh) as f64) > 1.0
 }
 
-/// Shared long-edge clamp + grid + encode. Returns (data, iw, ih, scale, f, q).
 pub fn finalize(
     mut img: Img,
     max_px: Option<i64>,

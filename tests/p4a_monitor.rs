@@ -91,12 +91,6 @@ fn shot_of(r: &Value, what: &str) -> Value {
         .unwrap_or_else(|| panic!("{what} must carry structuredContent, got: {r}"))
 }
 
-/// Assert the capture contract that matters on any runner: a non-empty shot
-/// with a backend the product can name. DXGI is a fast path that needs an
-/// interactive Windows session; without one the product deliberately falls
-/// back to GDI and reports `gdi`. A particular vendor value is a property
-/// of the runner, not of the capture path. Pure so it is unit-testable
-/// without a live desktop.
 fn named_backend(sc: &Value, what: &str) -> String {
     let w = sc
         .get("image")
@@ -187,11 +181,6 @@ fn monitor_scope_reports_every_display_and_serves_a_region() {
     );
 }
 
-/// Windows-desktop-only case: preferring DXGI on an interactive desktop is a
-/// real user-facing property, so the original assertion lives on here.
-/// `IDXGIOutput1::DuplicateOutput` needs an interactive session a CI runner
-/// does not have, so this case is named-skipped in CI and opt-in on a real
-/// desktop. Tracked in docs/ENV-SUITES.md.
 #[test]
 fn monitor_scope_prefers_dxgi_on_interactive_desktop() {
     const GATE: &str = "PUPPET_DESKTOP_DXGI";

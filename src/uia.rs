@@ -1,31 +1,3 @@
-//! UIA element backend (puppet.py:1097-1201, 1391-1439).
-//!
-//! RawViewWalker walk mirroring `uiautomation` (which binds
-//! `ViewWalker = IUIAutomation.RawViewWalker`), plus Invoke/SelectionItem/
-//! Toggle activation. Enumeration is read-only (no focus/input) and is the
-//! parity surface. Activation paths are implemented for live use and marked
-//! `unconfirmed: activation needs owner permission` - never exercised by the
-//! headless parity harness, which uses `dry_run` resolution only.
-//!
-//! Raw COM notes (windows-sys has no UIA interface definitions, only GUID and
-//! pattern-ID constants): every call below dispatches through an explicit
-//! vtable slot. Slot indices are taken verbatim from the `windows` 0.58
-//! generated `_Vtbl` structs (the crate this file migrates from):
-//! IUnknown = QueryInterface(0), AddRef(1), Release(2);
-//! IUIAutomation: ElementFromHandle(6), RawViewWalker(16);
-//! IUIAutomationTreeWalker: GetParentElement(3), GetFirstChildElement(4),
-//! GetNextSiblingElement(6); IUIAutomationElement: GetCurrentPattern(16),
-//! CurrentControlType(21), CurrentName(23), CurrentAutomationId(29),
-//! CurrentBoundingRectangle(43); Invoke/Select/Toggle patterns: method(3).
-//! ExpandCollapse: Expand(3), Collapse(4), CurrentExpandCollapseState(5).
-//! RangeValue: SetValue(f64)(3), CurrentValue(4), CurrentIsReadOnly(5),
-//! CurrentMaximum(6), CurrentMinimum(7). TextPattern: DocumentRange(7);
-//! TextRange.GetText(maxLen, out BSTR)(12). Slot indices taken verbatim
-//! from the `windows` 0.61 generated `_Vtbl` structs.
-//! IIDs are the `define_interface!` GUIDs from the same source.
-//! Error text uses `crate::hr_text`, which replicates `windows::core::Error`'s
-//! Display (`"{message} (0x{HR:08X})"`) via the identical FormatMessage call.
-
 use crate::ELEMENT_CAP;
 use serde_json::{Map, Value};
 use std::ffi::c_void;
@@ -162,7 +134,6 @@ fn automation() -> Result<Iface, String> {
     }
 }
 
-/// Import-check analogue of puppet.py `_uia_available` (no window touched).
 pub fn uia_available() -> bool {
     automation().is_ok()
 }
@@ -277,7 +248,7 @@ fn value_set(pat: &Iface, text: &str) -> HRESULT {
             SysAllocStringLen(wide.as_ptr(), wide.len() as u32)
         };
         if !wide.is_empty() && bstr.is_null() {
-            return -2147024882; // E_OUTOFMEMORY
+            return -2147024882;
         }
         let hr = f(pat.0, bstr);
         if !bstr.is_null() {
@@ -322,7 +293,6 @@ fn expand_state_raw(pat: &Iface) -> Result<i32, HRESULT> {
     }
 }
 
-/// Human name for an ExpandCollapseState value (windows 0.61 numbering).
 pub fn expand_state_name(state: i32) -> &'static str {
     match state {
         0 => "Collapsed",
@@ -368,8 +338,6 @@ fn range_is_readonly(pat: &Iface) -> Option<bool> {
     }
 }
 
-/// Pure RangeValue argument check: numeric, finite, within [min, max].
-/// Typed errors name the bound, mirroring the scroll clamp style.
 pub fn parse_range_value(text: &str, min: f64, max: f64) -> Result<f64, String> {
     let t = text.trim();
     let v: f64 = t
@@ -490,9 +458,6 @@ fn el_aid(el: &Iface) -> String {
 }
 
 fn el_invokable(el: &Iface) -> bool {
-    // Each successful GetCurrentPattern hands back an owned IUnknown that is
-    // released here (the windows build dropped its Result<IUnknown> the same
-    // way); only the success bit is observed.
     el_get_pattern(el, UIA_InvokePatternId).is_ok()
         || el_get_pattern(el, UIA_SelectionItemPatternId).is_ok()
         || el_get_pattern(el, UIA_TogglePatternId).is_ok()
@@ -677,13 +642,6 @@ pub struct UiaPage {
     pub matched: usize,
 }
 
-/// Depth-first UIA walk of hwnd's subtree (puppet.py:1097-1201).
-/// Returns (entries, truncated, depth_capped, next_offset); raises (Err)
-/// when UIA is unusable, with the `UIA ControlFromHandle failed:` prefix.
-/// `max_depth` bounds recursion (the applied depth limit, reported back as
-/// `depth_limit`); `offset` skips that many accepted entries for paging.
-/// `next_offset` is Some(offset + returned) only when more accepted entries
-/// remain past the returned 200-entry page.
 struct WalkCache {
     hwnd: i64,
     depth: i64,
@@ -822,12 +780,6 @@ fn uia_element_list_inner(
     Ok((w.entries, w.depth_capped))
 }
 
-/// UIA CurrentIsEnabled for the control at `path` (slot 28, same vtbl
-/// provenance as above). Read-only: never activates or focuses. Err on any
-/// COM failure; the caller treats that as transient and keeps polling.
-/// Bounded like every other UIA entry point: a provider that never answers
-/// its `IsEnabled` read returns the typed `uia_timeout` instead of wedging
-/// the worker (the poll loop calls this many times).
 pub fn uia_is_enabled(hwnd: HWND, path: &str) -> Result<bool, String> {
     let (h, p) = (hwnd as i64, path.to_string());
     crate::deadline::bound(crate::deadline::Family::Uia, "uia_is_enabled", move || {
@@ -854,10 +806,6 @@ fn uia_is_enabled_inner(hwnd: HWND, path: &str) -> Result<bool, String> {
     }
 }
 
-/// The enabled bit AND the identity fingerprint of ONE resolved element, read
-/// around one resolution. The fingerprint is read again after the enabled bit,
-/// so a control replaced between the two reads is refused rather than answering
-/// for the match.
 pub fn uia_enabled_identity(hwnd: i64, path: &str) -> Result<(bool, String), String> {
     let p = path.to_string();
     crate::deadline::bound(
@@ -914,17 +862,6 @@ fn resolve_path_el(walker: &Iface, mut el: Iface, path: &str) -> Result<Iface, S
     Ok(el)
 }
 
-/// Fire Invoke/SelectionItem/Toggle on the UIA element at path
-/// (puppet.py:1391-1439). No mouse, no focus change.
-///
-/// `expect_fp` is the fingerprint the caller verified against its snapshot:
-/// the resolved element's own properties are re-read immediately before the
-/// pattern call and again after the pattern is queried, and a mismatch refuses
-/// with `stale_ref` instead of firing on whatever a re-render left at that
-/// path. This narrows the check-then-act window; it cannot close it, because a
-/// provider may still change the element between the last read and the call.
-/// `unconfirmed: activation needs owner permission` - implemented but never
-/// exercised by the headless parity harness.
 fn pattern_settle() {
     for _ in 0..5 {
         if crate::cancel::cancelled() {
@@ -1113,13 +1050,6 @@ fn uia_activate_inner(hwnd: i64, path: &str, expect_fp: &str) -> (bool, String, 
     )
 }
 
-/// Expand or collapse the UIA element at `path` via ExpandCollapse.
-/// Only that pattern is tried: a SplitButton supports both Invoke and
-/// ExpandCollapse, and a state request must never blindly fire Invoke
-/// (which could open a menu instead of collapsing it). `expect_fp` is
-/// verified on the resolved element immediately before the call, exactly as
-/// `uia_activate` does. `unconfirmed: activation needs owner permission` —
-/// implemented but never exercised by the headless parity harness.
 pub fn uia_expand_collapse(
     hwnd: i64,
     path: &str,
@@ -1225,8 +1155,6 @@ fn uia_expand_collapse_inner(
     }
 }
 
-/// Read CurrentExpandCollapseState for the UIA element at `path`.
-/// Read-only (no focus/input); Err on any COM failure.
 pub fn uia_expand_state(hwnd: i64, path: &str) -> Result<i32, String> {
     let p = path.to_string();
     crate::deadline::bound(
@@ -1251,8 +1179,6 @@ fn uia_expand_state_inner(hwnd: i64, path: &str) -> Result<i32, String> {
         .map_err(|hr| format!("uia-expand state read failed: {}", crate::hr_text(hr)))
 }
 
-/// Read RangeValue.CurrentValue for the UIA element at `path`.
-/// Read-only (no focus/input); Err on any COM failure or missing pattern.
 pub fn uia_range_value(hwnd: i64, path: &str) -> Result<f64, String> {
     let p = path.to_string();
     crate::deadline::bound(crate::deadline::Family::Uia, "uia_range_value", move || {
@@ -1275,9 +1201,6 @@ fn uia_range_value_inner(hwnd: i64, path: &str) -> Result<f64, String> {
         .map_err(|hr| format!("uia-set-value value read failed: {}", crate::hr_text(hr)))
 }
 
-/// Read the full TextPattern document text for the UIA element at `path`.
-/// Read-only (no focus/input); Err when the pattern is missing or the
-/// read fails. Callers cap the length (see `shot::cap_text`).
 pub fn uia_element_text(hwnd: i64, path: &str) -> Result<String, String> {
     let p = path.to_string();
     crate::deadline::bound(
@@ -1404,13 +1327,7 @@ fn uia_set_value_range(el: &Iface, text: &str) -> (bool, String, Option<String>)
         )
     }
 }
-/// Write `text` into the UIA element at `path` via ValuePattern.SetValue,
-/// falling back to RangeValue.SetValue for numeric controls (sliders)
-/// when ValuePattern is absent.
-/// resolve failures (`UIA resolve failed:` / `went stale`), no ValuePattern,
-/// read-only, and pattern-call failure. Via is `uia-set-value` for every
-/// pattern-level outcome, empty for resolve failures (the caller maps empty
-/// to `none`, mirroring `uia_activate`).
+
 pub fn uia_set_value(hwnd: i64, path: &str, text: &str) -> (bool, String, Option<String>) {
     let (p, t) = (path.to_string(), text.to_string());
     match crate::deadline::bound(crate::deadline::Family::Uia, "uia_set_value", move || {

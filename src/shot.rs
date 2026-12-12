@@ -22,13 +22,10 @@ pub struct CapOk {
     pub rect_source: String,
     pub rect_delta: [i32; 4],
     pub detector: Map<String, Value>,
-    /// W3.4: the blank-frame measurement the capture made, reported on every
-    /// success so a partial-black frame is visibly measured, never assumed.
+
     pub blank_check: Map<String, Value>,
     pub stale: bool,
-    /// True when the DWM frame rect changed between the pre-capture read and
-    /// the final read: `dwm` is then the POST-capture rect, so the mapping
-    /// always names a current origin. A pure translation is recaptured once.
+
     pub moved_during_capture: bool,
     pub dwm: [i32; 4],
     pub hwnd: i64,
@@ -118,8 +115,6 @@ pub unsafe fn capture_window(hwnd: HWND, allow_crop_fallback: bool) -> Result<Ca
     )?
 }
 
-/// # Safety
-/// `hwnd` must be a live window handle; it is passed to the Win32 window APIs as a raw pointer.
 unsafe fn capture_window_inner(hwnd: HWND, allow_crop_fallback: bool) -> Result<CapOk, String> {
     let t0 = Instant::now();
     let h = hwnd as i64;
@@ -601,21 +596,8 @@ pub struct ElementModel {
     pub next_offset: Option<usize>,
 }
 
-/// Stable per-element identity fingerprint (gap 1): FNV-1a 64 over
-/// role/name/auto_id/invokable, rendered as 16 lowercase hex digits.
-/// Deliberately NOT DefaultHasher (random seed per process): a fingerprint
-/// captured in one `elements` snapshot stays comparable against a later
-/// re-walk. Geometry (rect) is NOT part of the identity: a move, resize,
-/// or scroll must not invalidate the fingerprint, so `expect_fp` refuses
-/// only a genuinely changed control, never one that merely moved. The
-/// path is the enumeration address, never part of the identity either.
-/// Element text cap (P4c): at most this many chars per entry, with a
-/// `text_truncated` flag when the source was longer. Applied only when
-/// `detail:true` requests text; identity (`fp`) never covers text.
 pub const ELEMENT_TEXT_CAP: usize = 4000;
 
-/// Cap element text at `ELEMENT_TEXT_CAP` chars, reporting truncation.
-/// Char-based (matches the documented "4000 chars" contract).
 pub fn cap_text(s: &str) -> (String, bool) {
     if s.chars().count() <= ELEMENT_TEXT_CAP {
         (s.to_string(), false)
@@ -634,14 +616,8 @@ pub fn element_fp(role: &str, name: &str, auto_id: &str, invokable: bool) -> Str
     format!("{h:016x}")
 }
 
-/// Prefix of every fingerprint refusal: the control the caller verified is not
-/// the control the call reached. The pre-activation gate and the activation
-/// itself share it, so an agent reads one code for one condition.
 pub const STALE_REF: &str = "stale_ref";
 
-/// The act-time refusal: the element resolved for this call is no longer the
-/// control whose fingerprint was verified. Names both fingerprints so the
-/// retry costs one call.
 pub fn stale_ref_text(path: &str, want: &str, now: &str) -> String {
     format!(
         "{STALE_REF}: element at path {} is no longer the control whose fingerprint was verified \
@@ -830,11 +806,6 @@ pub fn locate_element(hwnd: HWND, path: &str) -> Result<ElementSpot, String> {
     }
 }
 
-/// The identity fingerprint of one Win32 child, read from the window itself:
-/// the same four properties `win32_element_list` hashes. Read at click time on
-/// the control about to be clicked, so the Win32 fallback cannot click a
-/// replacement that took the old path. The handle crosses as the plain integer
-/// the activation paths already use.
 pub fn win32_identity_fp(hwnd: i64) -> String {
     let h = hwnd as HWND;
     let name = unsafe { win_text(h) };
@@ -954,9 +925,6 @@ pub fn element_model_filtered(
     }
 }
 
-/// Compact default per-entry shape for the standalone `elements` tool:
-/// everything except the raw `win` (and `hwnd` on the Win32 fallback)
-/// identifiers, which `detail=true` retains.
 pub const COMPACT_ELEMENT_KEYS: [&str; 9] = [
     "ref",
     "role",
@@ -969,7 +937,6 @@ pub const COMPACT_ELEMENT_KEYS: [&str; 9] = [
     "fp",
 ];
 
-/// Project one full walk entry to the compact default shape.
 pub fn compact_entry(e: &Map<String, Value>) -> Map<String, Value> {
     let mut m = Map::new();
     for k in COMPACT_ELEMENT_KEYS {
@@ -980,12 +947,6 @@ pub fn compact_entry(e: &Map<String, Value>) -> Map<String, Value> {
     m
 }
 
-/// Assemble the top-level elements object. `elements_block` (screenshot
-/// path) and the standalone `elements` tool both build through here, so
-/// the two stay the same top-level object by construction; only the
-/// entries slice differs (full walk entries vs compact projections).
-/// `next_offset` is the paging continuation (integer) or null when no
-/// more controls remain past the returned page.
 pub fn elements_object(
     backend: &str,
     truncated: bool,

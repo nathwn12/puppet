@@ -521,8 +521,8 @@ function makeFixture({ base, manifestAt = base, commits = [], changelog = null, 
   run(["config", "commit.gpgsign", "false"]);
   run(["config", "tag.gpgsign", "false"]);
   run(["config", "core.autocrlf", "false"]);
-  // Fixtures must be hermetic: this machine sets a global core.hooksPath whose
-  // commit-msg hook rejects the deliberately short subjects these fixtures use.
+  
+  
   run(["config", "core.hooksPath", join(dir, ".git", "no-hooks")]);
   writeFixtureManifests(dir, base, { pathVersion: pathVersion ?? base });
   writeFileSync(join(dir, FILES.changelog), changelog ?? CHECK_CHANGELOG);
@@ -759,7 +759,7 @@ function runCheck() {
     }
   } finally {
     for (const dir of fixtures) {
-      try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+      try { rmSync(dir, { recursive: true, force: true }); } catch {  }
     }
   }
 

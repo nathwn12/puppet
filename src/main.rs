@@ -43,11 +43,6 @@ type StaleMap = HashMap<i64, (String, (i32, i32, i32, i32), u64)>;
 
 static STALE: LazyLock<Mutex<StaleMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Drop the stale-detection entry for one window (test-only).
-///
-/// A readiness probe (`fixture::await_ready`) is not a capture the caller asked
-/// for. Without this, the probe's signature would make the first real capture
-/// of an unchanged frame report `stale:true`, which no caller earned.
 #[cfg(test)]
 pub fn forget_stale(hwnd: i64) {
     STALE.lock().unwrap().remove(&hwnd);
@@ -161,8 +156,8 @@ pub(crate) fn is_int_overflow(v: &Value) -> bool {
                 if !f.is_finite() || f.fract() != 0.0 {
                     false
                 } else {
-                    const MAX_F: f64 = 9223372036854775808.0; // 2^63
-                    const MIN_F: f64 = -9223372036854775808.0; // -2^63
+                    const MAX_F: f64 = 9223372036854775808.0;
+                    const MIN_F: f64 = -9223372036854775808.0;
                     !(MIN_F..MAX_F).contains(&f)
                 }
             } else {
@@ -631,17 +626,14 @@ fn py_dumps_sep(v: &Value, kv: &str, item: &str) -> String {
     }
 }
 
-/// json.dumps default separators (", ", ": ") - tool strings, coordinate maps.
 pub fn py_dumps(v: &Value) -> String {
     py_dumps_sep(v, ": ", ", ")
 }
 
-/// json.dumps compact separators (",", ":") - elements block only.
 pub fn py_dumps_compact(v: &Value) -> String {
     py_dumps_sep(v, ":", ",")
 }
 
-/// Python repr() for error input_value rendering (single quotes, True/None).
 pub fn py_repr_value(v: &Value) -> String {
     match v {
         Value::Null => "None".to_string(),
@@ -734,9 +726,6 @@ fn err_result_text(s: &str) -> String {
     )
 }
 
-/// P2a screenshot success: text/image blocks byte-identical, plus the
-/// coordinate-map object as `structuredContent` (no base64 duplication;
-/// the optional third elements block stays text-only).
 pub fn screenshot_ok(blocks: &[String], cmap: &Value) -> String {
     format!(
         "{{\"content\":[{}],\"isError\":false,\"structuredContent\":{}}}",
@@ -745,9 +734,6 @@ pub fn screenshot_ok(blocks: &[String], cmap: &Value) -> String {
     )
 }
 
-/// P2a tool-level failure with pre-rendered content blocks (screenshot
-/// domain errors): text blocks byte-identical, `isError: true`, conforming
-/// `structuredContent`.
 pub fn tool_err_blocks(blocks: &[String]) -> String {
     let message = blocks
         .iter()
@@ -1336,7 +1322,7 @@ mod tests {
 
     #[test]
     fn overflow_string_rejected_with_shared_error() {
-        let v = json!("9223372036854775808"); // i64::MAX + 1
+        let v = json!("9223372036854775808");
         assert!(is_int_overflow(&v));
         let (msg, _) = coerce_int(&v).expect_err("MAX+1 must be rejected");
         assert_eq!(msg, int_overflow_err(&v));

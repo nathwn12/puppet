@@ -1,17 +1,17 @@
 #!/usr/bin/env node
-// Payload-vs-schema conformance gate for the BUILT artifact: spawn the
-// binary this job just built, run one tools/call per listed tool, and
-// validate every structuredContent against that tool's OWN declared
-// outputSchema from tools/list — the same rule as
-// tests/envelope_truth.rs (required keys on success; per-key JSON types
-// always; integer satisfies number; unlisted keys pass only because every
-// schema sets additionalProperties: true; props declaring no type pass
-// unconstrained). Every listed tool has a passing row on the release
-// binary before publish can run.
-//
-// Usage: node scripts/conformance-check.mjs --exe <path-to-puppet.exe>
-// Windows-only; Node stdlib only. Prints a CHECK/RESULT table, exits 1 on
-// any FAIL. Cleans its temp dir.
+
+
+
+
+
+
+
+
+
+
+
+
+
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -66,7 +66,7 @@ function session() {
   return {
     list: () => send("tools/list", {}),
     call: (name, args) => send("tools/call", { name, arguments: args }),
-    kill() { try { child.kill(); } catch { /* ignore */ } },
+    kill() { try { child.kill(); } catch {  } },
   };
 }
 
@@ -195,7 +195,7 @@ async function main() {
     exitCode = 1;
   } finally {
     s.kill();
-    try { rmSync(work, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { rmSync(work, { recursive: true, force: true }); } catch {  }
     process.exitCode = exitCode;
   }
 }

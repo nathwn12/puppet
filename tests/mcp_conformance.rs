@@ -248,8 +248,6 @@ fn tools_list_modern_carries_result_type() {
 fn completion_metadata_on_list_and_discover_only() {
     let mut s = Session::spawn();
 
-    // Real OpenCode 2.4.1 requires the full completion envelope on a modern
-    // tools/list: resultType, ttlMs and cacheScope, all three.
     let resp = s.send(&frame(1, "tools/list", meta_params(serde_json::json!({}))));
     let result = resp.get("result").expect("modern tools/list has result");
     assert_eq!(
@@ -268,7 +266,6 @@ fn completion_metadata_on_list_and_discover_only() {
         "modern tools/list must carry cacheScope:private, got: {result}"
     );
 
-    // Legacy tools/list keeps its old shape: no completion envelope.
     let resp = s.send(&frame(2, "tools/list", serde_json::json!({})));
     let result = resp.get("result").expect("legacy tools/list has result");
     for field in ["resultType", "ttlMs", "cacheScope"] {
@@ -278,7 +275,6 @@ fn completion_metadata_on_list_and_discover_only() {
         );
     }
 
-    // server/discover carries the same completion envelope.
     let resp = s.send(&frame(3, "server/discover", serde_json::json!({})));
     let result = resp.get("result").expect("server/discover has result");
     assert_eq!(
@@ -297,7 +293,6 @@ fn completion_metadata_on_list_and_discover_only() {
         "server/discover must carry cacheScope:private, got: {result}"
     );
 
-    // tools/call is preserved on both paths: no cache metadata here.
     let resp = s.send(&frame(
         4,
         "tools/call",

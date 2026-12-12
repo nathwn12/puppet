@@ -345,7 +345,7 @@ fn main() {
                     0,
                     wide("STATIC").as_ptr(),
                     std::ptr::null(),
-                    WS_CHILD | WS_VISIBLE | 0x0000_0004, // SS_BLACKRECT
+                    WS_CHILD | WS_VISIBLE | 0x0000_0004,
                     12,
                     60,
                     220,

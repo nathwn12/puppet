@@ -497,8 +497,7 @@ fn elements_schema_requires_a_target() {
     let tools = list_tools();
     let t = tool(&tools, "elements");
     let schema = input_schema(t);
-    // The root anyOf is illegal on modern function-calling schemas; the
-    // requirement is stated in the description and enforced by the handler.
+
     let desc = t
         .get("description")
         .and_then(|v| v.as_str())
