@@ -95,7 +95,7 @@ jobs:
         run: cargo test --release --locked --test envelope_truth
       - name: test (blocking; display-dependent tests filtered)
         if: steps.scope.outputs.code == 'true'
-        run: cargo test --release --locked -- --skip shot::tests::live_
+        run: cargo test --release --locked -- --skip shot::tests::live_ --skip burst::tests::live_ --skip target::tests::live_ --skip serve::tests::elements_live_
       - name: conformance (MCP protocol revision 2026-07-28)
         if: steps.scope.outputs.code == 'true'
         shell: bash
