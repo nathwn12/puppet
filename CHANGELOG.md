@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Tree formatted and clippy errors cleared so the required `build` gate passes on main again; the blocking CI job now skips live-desktop fixture tests, so display-dependent tests no longer flake the required gate.
+
+### Changed
+- Dependabot Actions bumps, a dated 9.0.0 changelog section, and a code-comment purge. No launcher or engine behaviour change beyond the CI fixes above.
+
 ## [9.0.0] - 2026-12-11
 
 ### Added
