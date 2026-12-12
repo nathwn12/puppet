@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [9.0.0] - 2026-12-11
+
 ### Added
 - `elements` accepts optional `role`, `name`, `visible` and `region` filters. Filters apply to the cached full walk before paging, so `offset` and `next_offset` follow the filtered sequence and a filter change never serves a stale page. `filters` echoes the applied filters and `matched` reports the filtered total.
 - `screenshot` accepts optional `element` and `expect_fp`: the window capture is cropped to one control. A missing control or a fingerprint mismatch refuses with `stale_ref`; a zero-area or out-of-capture control refuses with `offscreen_element`. `region` and `element` cannot be combined. The map gains an `element` block and `source.kind` can be `"element"`.
