@@ -41,6 +41,18 @@ pub fn get(id_key: &str) -> Option<Arc<AtomicBool>> {
     reg().get(id_key).cloned()
 }
 
+/// The calling worker thread's current token, if any. Deadline helpers
+/// capture this before spawning so the helper thread shares the real token
+/// (thread-locals do not cross thread::spawn).
+pub fn current_token() -> Option<Arc<AtomicBool>> {
+    CURRENT.with(|c| c.borrow().clone())
+}
+
+/// True when token has been flipped.
+pub fn token_cancelled(token: &AtomicBool) -> bool {
+    token.load(Ordering::SeqCst)
+}
+
 /// Install the calling worker thread's current token.
 pub fn set_current(token: Arc<AtomicBool>) {
     CURRENT.with(|c| *c.borrow_mut() = Some(token));

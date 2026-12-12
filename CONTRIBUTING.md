@@ -25,7 +25,7 @@ node docs-check.mjs --strict
 node scripts/conformance-check.mjs --exe target/release/puppet.exe
 ```
 
-`cargo test --locked` is the shorter inner loop. `PUPPET_LIVE_DESKTOP=1` enables the live-gated tests, which skip cleanly without it. The hidden-desktop mode is in [docs/HEADLESS.md](docs/HEADLESS.md).
+`cargo test --locked` is the shorter inner loop. `PUPPET_LIVE_DESKTOP=1` enables the live-gated tests, which skip cleanly without it. The hidden-desktop mode was removed; [docs/HEADLESS.md](docs/HEADLESS.md) keeps a removal note.
 
 The release lane and its invariants live in [docs/PUBLISHING.md](docs/PUBLISHING.md), `scripts/derive-release.mjs` and `.github/workflows/release.yml`:
 

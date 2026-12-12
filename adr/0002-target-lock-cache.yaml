@@ -1,0 +1,19 @@
+id: 2
+title: Keep the 250 ms row cache and do not add a TargetLock cache
+status: decided
+date: "2026-12-11"
+context: |-
+  target::rows() enumerates visible top-level windows and reads identity fields for each.
+  A 250 ms row cache already absorbs bursts of tool calls.
+  A TargetLock cache was proposed to skip resolution for a repeated target spec.
+decision: |-
+  Do not add a TargetLock cache.
+  A cached lock still needs TargetLock::revalidate before every action, so it saves resolution only, not identity checks.
+  revalidate does not re-check titleContains, the spec field whose value changes while a window stays the same; a cached lock could keep driving a window that no longer matches the caller's selector.
+  Measured on this host (debug build, 22 visible windows): rows() cold 2.4555 ms, warm 9.1 us.
+  The 250 ms row cache already covers the warm path, so the remaining win is bounded by one cold enumeration per call spaced beyond 250 ms.
+consequences: |-
+  ROW_CACHE stays the only window-resolution cache, with its 250 ms window unchanged.
+  Target resolution keeps the never-retarget policy: ambiguity refuses, and a recycled hwnd is target_gone.
+  The row cache is covered by target::tests::rows_cache_is_transparent_inside_its_window.
+undo: git revert <sha>

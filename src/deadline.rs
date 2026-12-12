@@ -96,6 +96,12 @@ where
     bound_with(f, op, limit(f), stall_for(f), work)
 }
 
+pub(crate) fn cancelled_text(op: &str) -> String {
+    format!(
+        "error: cancelled: {op} cancelled before it completed; delivered unknown, effect unverified"
+    )
+}
+
 fn bound_with<T, F>(
     f: Family,
     op: &str,
@@ -107,15 +113,21 @@ where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
+    let token = crate::cancel::current_token();
     let (tx, rx) = mpsc::channel::<T>();
+    let helper_token = token.clone();
     let handle = match std::thread::Builder::new()
         .name(format!("puppet-{op}"))
         .spawn(move || {
+            if let Some(t) = helper_token {
+                crate::cancel::set_current(t);
+            }
             crate::uia::ensure_com();
             if let Some(ms) = stall {
                 std::thread::sleep(Duration::from_millis(ms));
             }
             let _ = tx.send(work());
+            crate::cancel::clear_current();
         }) {
         Ok(h) => h,
         Err(e) => {
@@ -124,20 +136,32 @@ where
             ))
         }
     };
-    match rx.recv_timeout(limit) {
-        Ok(v) => {
-            let _ = handle.join();
-            Ok(v)
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        if let Some(t) = token.as_ref() {
+            if crate::cancel::token_cancelled(t) {
+                drop(handle);
+                return Err(cancelled_text(op));
+            }
         }
-        Err(RecvTimeoutError::Timeout) => {
+        let now = std::time::Instant::now();
+        if now >= deadline {
             drop(handle);
-            Err(timeout_text(f, op, limit))
+            return Err(timeout_text(f, op, limit));
         }
-        Err(RecvTimeoutError::Disconnected) => {
-            let _ = handle.join();
-            Err(format!(
-                "error: internal: the {op} helper thread ended without a result"
-            ))
+        let slice = Duration::from_millis(10).min(deadline - now);
+        match rx.recv_timeout(slice) {
+            Ok(v) => {
+                let _ = handle.join();
+                return Ok(v);
+            }
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => {
+                let _ = handle.join();
+                return Err(format!(
+                    "error: internal: the {op} helper thread ended without a result"
+                ));
+            }
         }
     }
 }
@@ -222,6 +246,43 @@ mod tests {
         )
         .expect("work under the deadline returns its value");
         assert_eq!(got, 42);
+    }
+
+    #[test]
+    fn bound_returns_cancelled_promptly_when_the_token_flips() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let token = Arc::new(AtomicBool::new(false));
+        crate::cancel::set_current(token.clone());
+        let flip = token.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            flip.store(true, Ordering::SeqCst);
+        });
+        let started = std::time::Instant::now();
+        let err = bound_with(
+            Family::Uia,
+            "uia_activate",
+            Duration::from_secs(5),
+            Some(2000),
+            || {
+                assert!(
+                    crate::cancel::cancelled(),
+                    "the helper thread must share the real cancel token"
+                );
+                7u8
+            },
+        )
+        .expect_err("a cancelled helper must not yield a value");
+        crate::cancel::clear_current();
+        assert!(err.starts_with("error: cancelled: uia_activate"), "{err}");
+        assert!(err.contains("delivered unknown"), "{err}");
+        assert!(err.contains("effect unverified"), "{err}");
+        assert!(
+            started.elapsed() < Duration::from_millis(1500),
+            "cancel must return promptly, not after the stall: {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

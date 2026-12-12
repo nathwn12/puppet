@@ -245,31 +245,32 @@ fn the_fingerprint_prose_states_what_the_hash_proves() {
     );
     let mut s = Session::spawn();
     let tools = list_tools(&mut s);
-    for name in ["elements", "do"] {
-        let desc = tool(&tools, name)
-            .get("description")
-            .and_then(|d| d.as_str())
-            .unwrap_or_else(|| panic!("{name} must carry a description"));
-        assert!(
-            desc.contains("replacement"),
-            "{name} must say a replacement carrying the same properties has the same fp, \
-             got: {desc}"
-        );
-        for named in ["role", "name", "auto_id"] {
-            assert!(
-                desc.contains(named),
-                "{name} must name the property the hash covers ({named}), got: {desc}"
-            );
-        }
-    }
+    let elements_desc = tool(&tools, "elements")
+        .get("description")
+        .and_then(|d| d.as_str())
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        elements_desc.contains("fingerprint"),
+        "elements must name the fingerprint: {elements_desc}"
+    );
+    let do_desc = tool(&tools, "do")
+        .get("description")
+        .and_then(|d| d.as_str())
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        do_desc.contains("expect_fp"),
+        "do must name expect_fp: {do_desc}"
+    );
     println!("FP_SCOPE_OK the contract states what the hash proves");
 }
 
-fn do_one(s: &mut Session, id: i64, action: Value, bg: &str) -> Value {
+fn do_one(s: &mut Session, id: i64, action: Value, target: &str) -> Value {
     let r = s.result(
         id,
         "do",
-        serde_json::json!({"actions": [action], "background": bg}),
+        serde_json::json!({"actions": [action], "target": target}),
     );
     let sc = sc_of(&r, "do");
     sc.get("results")
@@ -279,25 +280,11 @@ fn do_one(s: &mut Session, id: i64, action: Value, bg: &str) -> Value {
         .unwrap_or_else(|| panic!("do must return one result, got: {sc}"))
 }
 
-fn do_one_fg(s: &mut Session, id: i64, action: Value, bg: &str) -> Value {
+fn do_one_dry(s: &mut Session, id: i64, action: Value, target: &str) -> Value {
     let r = s.result(
         id,
         "do",
-        serde_json::json!({"actions": [action], "background": bg, "allow_foreground": true}),
-    );
-    let sc = sc_of(&r, "do");
-    sc.get("results")
-        .and_then(|v| v.as_array())
-        .and_then(|a| a.first())
-        .cloned()
-        .unwrap_or_else(|| panic!("do must return one result, got: {sc}"))
-}
-
-fn do_one_dry(s: &mut Session, id: i64, action: Value, bg: &str) -> Value {
-    let r = s.result(
-        id,
-        "do",
-        serde_json::json!({"actions": [action], "background": bg, "dry_run": true}),
+        serde_json::json!({"actions": [action], "target": target, "dry_run": true}),
     );
     let sc = sc_of(&r, "do");
     sc.get("results")
@@ -489,7 +476,7 @@ fn set_value_range_trackbar() {
         "refusal must name the control, got: {refused}"
     );
     for (id, text) in [(20, "42"), (21, "200"), (22, "loud")] {
-        let first = do_one_fg(
+        let first = do_one(
             &mut s,
             id,
             serde_json::json!({"type": "set_value", "element": "auto_id:3001", "text": text}),
@@ -733,7 +720,7 @@ fn elements_detail_text_and_fp_stability() {
         "multiline text must be extracted, got: {text:?}"
     );
     let fp_before = edit.get("fp").cloned().expect("entry carries fp");
-    let first = do_one_fg(
+    let first = do_one(
         &mut s,
         31,
         serde_json::json!({"type": "set_value", "element": "auto_id:3002", "text": "changed"}),

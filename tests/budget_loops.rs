@@ -94,7 +94,7 @@ fn settle_is_clamped_to_the_remaining_budget_and_frees_the_input_lock() {
     let (red, elapsed) = s.call(
         1,
         serde_json::json!({
-            "actions": [{"type": "wait", "ms": 1500}],
+            "actions": [{"type": "wait_for", "kind": "window_appear", "selector": "title:NoSuchWindowXYZ12345", "timeout_ms": 1500}],
             "settle_ms": 60000,
         }),
     );
@@ -123,7 +123,7 @@ fn settle_is_clamped_to_the_remaining_budget_and_frees_the_input_lock() {
 
     let (green, second) = s.call(
         2,
-        serde_json::json!({"actions": [{"type": "wait", "ms": 0}]}),
+        serde_json::json!({"actions": [{"type": "wait_for", "kind": "window_appear", "selector": "title:NoSuchWindowXYZ12345", "timeout_ms": 0}]}),
     );
     assert!(
         second < Duration::from_secs(5),
@@ -144,9 +144,9 @@ fn action_loop_still_refuses_past_the_budget_with_the_typed_code() {
         1,
         serde_json::json!({
             "actions": [
-                {"type": "wait", "ms": 1500},
-                {"type": "wait", "ms": 1500},
-                {"type": "wait", "ms": 0},
+                {"type": "wait_for", "kind": "window_appear", "selector": "title:NoSuchWindowXYZ12345", "timeout_ms": 1500},
+                {"type": "wait_for", "kind": "window_appear", "selector": "title:NoSuchWindowXYZ12345", "timeout_ms": 1500},
+                {"type": "wait_for", "kind": "window_appear", "selector": "title:NoSuchWindowXYZ12345", "timeout_ms": 0},
             ],
         }),
     );
@@ -168,7 +168,7 @@ fn action_loop_still_refuses_past_the_budget_with_the_typed_code() {
     );
     assert_eq!(
         sc.get("failed"),
-        Some(&Value::from(1i64)),
-        "exactly the budget-stopped action failed, got: {sc}"
+        Some(&Value::from(2i64)),
+        "the clamped wait_for and the unrun action both failed, got: {sc}"
     );
 }
