@@ -142,9 +142,6 @@ fn with_result_type(result: &str) -> String {
     }
 }
 
-// The completion envelope OpenCode 2.4.1 requires on modern tools/list and
-// server/discover. Kept separate from with_result_type so tools/call keeps
-// its legacy shape: it still gets resultType only, never cache metadata.
 fn with_completion_envelope(result: &str) -> String {
     let t = result.trim_end();
     match t.strip_suffix('}') {
@@ -956,17 +953,6 @@ pub fn run() {
     }
 }
 
-/// Stdio pump, split from `run` for testability. The reader loop stays
-/// free: fast frames are answered inline, `tools/call` jobs go to a
-/// 4-worker pool, and responses are written atomically through the shared
-/// sink. A dedicated reader thread owns `reader` so a blocking stdin can
-/// never wedge the dead-client check: frames are forwarded over a channel
-/// (sender drop = EOF) while this thread polls it with a 20ms timeout and
-/// observes `client_dead` between polls. Returns the process exit code: 0
-/// on clean stdin EOF (after waiting up to 2s for in-flight calls) or when
-/// a worker observed a dead client; 1 when a reader-thread (inline)
-/// response could not be written (dead client: stop consuming stdin
-/// instead of spinning forever).
 fn pump<R: BufRead + Send + 'static, W: Write + Send + 'static>(
     reader: R,
     sink: Arc<Mutex<W>>,
@@ -1699,7 +1685,7 @@ mod tests {
 
     #[test]
     fn elements_rejects_overflow_hwnd_with_shared_error() {
-        let v = serde_json::json!("9223372036854775808"); // i64::MAX + 1
+        let v = serde_json::json!("9223372036854775808");
         let s = call_elements(&elements_args(&[("hwnd", v.clone())]));
         assert!(
             s.contains("validation error for call[elements]"),

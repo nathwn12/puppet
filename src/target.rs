@@ -10,8 +10,6 @@ pub const AMBIGUOUS: &str = "ambiguous_target";
 pub const GONE: &str = "target_gone";
 pub const BAD: &str = "bad_target";
 
-/// Typed target failure. `code` is the machine-readable kind, `message` the
-/// human reason; `text()` is what tool results carry (`"<code>: <message>"`).
 #[derive(Debug, Clone)]
 pub struct TargetError {
     pub code: &'static str,
@@ -32,7 +30,6 @@ impl TargetError {
         format!("{}: {}", self.code, self.message)
     }
 
-    /// JSON shape shared by every refusal (`code`, `error`, `candidates`).
     pub fn to_map(&self) -> Map<String, Value> {
         let mut m = Map::new();
         m.insert("ok".to_string(), Value::from(false));
@@ -48,14 +45,6 @@ impl TargetError {
     }
 }
 
-/// Structured target selector:
-/// `{ hwnd?, pid?, exe?, appId?, titleContains?, className? }`.
-/// Every present field must match (AND); `exe` is case-insensitive with or
-/// without `.exe`, `appId` comes from the window's AppUserModelID property
-/// store, `titleContains` is a case-insensitive substring and `className` a
-/// case-insensitive equality. A plain selector string (`hwnd:1234`,
-/// `exe:notepad.exe`, `title:...`, `class:...`, `pid:...`, bare digits) is
-/// accepted as sugar and parsed with the same grammar the older tools use.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TargetSpec {
     pub hwnd: Option<i64>,
@@ -188,7 +177,6 @@ impl TargetSpec {
             && self.class_name.is_none()
     }
 
-    /// Stable, human-readable description used in results/notes.
     pub fn describe(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
         if let Some(h) = self.hwnd {
@@ -267,12 +255,11 @@ fn string_of(v: &Value, key: &str) -> Result<String, TargetError> {
     }
 }
 
-/// One enumerable top-level window with the identity fields the lock keeps.
 #[derive(Clone, Debug)]
 pub struct Row {
     pub hwnd: i64,
     pub pid: u32,
-    /// Process creation time; `None` when unreadable.
+
     pub created: Option<u64>,
     pub exe: String,
     pub title: String,
@@ -302,9 +289,6 @@ fn row_of(hwnd: i64) -> Option<Row> {
     }
 }
 
-/// Visible top-level windows, z-order. Hidden/tool windows are excluded so
-/// `exe:`/`pid:` never picks a window the caller cannot see; an explicit
-/// `hwnd` bypasses enumeration (fixtures, message-only windows).
 type RowCacheEntry = (Instant, Vec<Row>);
 
 static ROW_CACHE: LazyLock<Mutex<Option<RowCacheEntry>>> = LazyLock::new(|| Mutex::new(None));
@@ -344,17 +328,13 @@ fn candidate_map(r: &Row) -> Map<String, Value> {
     m
 }
 
-/// A resolved, identity-snapshotted window. Holding one is the only way the
-/// acting tools learn an hwnd, so no verb can quietly retarget itself.
 #[derive(Clone, Debug)]
 pub struct TargetLock {
     pub hwnd: i64,
     pub pid: u32,
-    /// Process creation time (FILETIME as u64) read with `GetProcessTimes`
-    /// at lock time; 0 when unreadable. PIDs are recycled, so the pid alone
-    /// cannot prove the process is the same one.
+
     pub created: u64,
-    /// Image name as read at lock time (`notepad.exe`), compared by stem.
+
     pub exe: String,
     pub class: String,
     pub app_id: Option<String>,
@@ -362,8 +342,6 @@ pub struct TargetLock {
 }
 
 impl TargetLock {
-    /// Re-check identity before an action. A recycled hwnd (same handle,
-    /// different process/class) is `target_gone`, never silently retargeted.
     pub fn revalidate(&self) -> Result<(), TargetError> {
         let h = self.hwnd as HWND;
         if self.hwnd == 0 || unsafe { IsWindow(h) } == 0 {
@@ -433,9 +411,6 @@ impl TargetLock {
     }
 }
 
-/// Pick exactly one row from a candidate list. Ambiguity is an error with
-/// the candidate list; nothing is guessed. Split from `lock` so the rule is
-/// unit-testable with fabricated rows (no live windows needed).
 pub fn resolve_from(spec: &TargetSpec, rows: Vec<Row>) -> Result<Row, TargetError> {
     let want_app_id = spec.app_id.is_some();
     let hits: Vec<Row> = rows
@@ -474,9 +449,6 @@ pub fn resolve_from(spec: &TargetSpec, rows: Vec<Row>) -> Result<Row, TargetErro
     }
 }
 
-/// Resolve a spec to exactly one window. Ambiguity is an error with the
-/// candidate list; nothing is guessed and the foreground window is never a
-/// fallback.
 pub fn lock(spec: &TargetSpec) -> Result<TargetLock, TargetError> {
     if spec.is_empty() {
         return Err(TargetError::new(
@@ -526,8 +498,6 @@ fn app_user_model_pkey() -> windows::Win32::Foundation::PROPERTYKEY {
     }
 }
 
-/// The window's AppUserModelID (property store). `None` when the store or
-/// the property is unavailable (unpackaged apps often have none).
 pub fn app_id_of(hwnd: i64) -> Option<String> {
     use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PROPVARIANT};
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
@@ -561,8 +531,6 @@ pub fn app_id_of(hwnd: i64) -> Option<String> {
     }
 }
 
-/// Client rect in SCREEN coordinates, physical pixels:
-/// `[left, top, right, bottom]` from `GetClientRect` + `ClientToScreen`.
 pub fn client_rect_screen(hwnd: i64) -> Option<[i64; 4]> {
     if hwnd == 0 {
         return None;
@@ -585,7 +553,6 @@ pub fn client_rect_screen(hwnd: i64) -> Option<[i64; 4]> {
     }
 }
 
-/// Screen point -> client point (physical pixels). Exactly `ScreenToClient`.
 pub fn screen_point_to_client(hwnd: i64, x: i64, y: i64) -> Option<(i64, i64)> {
     if hwnd == 0
         || !(i32::MIN as i64..=i32::MAX as i64).contains(&x)
@@ -606,7 +573,6 @@ pub fn screen_point_to_client(hwnd: i64, x: i64, y: i64) -> Option<(i64, i64)> {
     }
 }
 
-/// Client point -> screen point (physical pixels). Exactly `ClientToScreen`.
 pub fn client_point_to_screen(hwnd: i64, cx: i64, cy: i64) -> Option<(i64, i64)> {
     if hwnd == 0
         || !(i32::MIN as i64..=i32::MAX as i64).contains(&cx)
@@ -634,16 +600,10 @@ pub fn dpi_of(hwnd: i64) -> u32 {
     unsafe { GetDpiForWindow(hwnd as HWND) }
 }
 
-/// Pure conversion used by the tests and the docs: physical pixels per
-/// logical pixel at `dpi` (96 = 1.0). Client coordinates stay physical; this
-/// is only for callers that want logical units.
 pub fn scale_at_dpi(dpi: u32) -> f64 {
     dpi as f64 / 96.0
 }
 
-/// Pure client-origin offset: screen = client origin + client point. The live
-/// path gets the same answer from `ClientToScreen`; the unit test pins that
-/// the arithmetic and the OS agree.
 pub fn offset_point(origin: (i64, i64), p: (i64, i64)) -> (i64, i64) {
     (origin.0 + p.0, origin.1 + p.1)
 }

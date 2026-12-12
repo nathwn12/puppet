@@ -540,10 +540,7 @@ fn payload_conforms_to_own_output_schema() {
     kill_stale_conformance_fixtures(ambig);
     let _fx1 = ConformanceFixture::spawn(ambig);
     let _fx2 = ConformanceFixture::spawn(ambig);
-    // spawn() waits a fixed 500 ms; on a loaded runner one window can still be
-    // missing from list_windows, turning this single-target call into a
-    // no_foreground_policy refusal instead of the ambiguity under test. Wait
-    // for BOTH windows before asserting, bounded so a broken fixture fails.
+
     for _ in 0..40 {
         let listed = s.result(next_id(), "list_windows", serde_json::json!({}));
         let n = listed

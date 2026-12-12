@@ -1,35 +1,3 @@
-//! DXGI Desktop Duplication fast path for full-output desktop grabs.
-//!
-//! Why: the GDI BitBlt + GetDIBits round-trip costs ~30-40 ms per
-//! 2560x1440 grab on this box (measured; the mss backend in the python
-//! incumbent measures the same floor), while a warm Desktop Duplication
-//! acquire + GPU->CPU copy costs ~2-6 ms. The python incumbent serves its
-//! single-monitor desktop path from bettercam (DXGI) for the same reason.
-//!
-//! Session/desktop constraint: IDXGIOutput1::DuplicateOutput requires the
-//! calling process to run on the interactive desktop it duplicates. A
-//! service in session 0, an RDP/Citrix shadow session, or a display driver
-//! without duplication support fails session creation (or loses access
-//! mid-run via access-lost). Every failure below is an internal Err that
-//! the caller maps to the pre-existing GDI path, so a box without
-//! duplication keeps working at the old speed with the old bytes on the
-//! wire (backend label stays "gdi").
-//!
-//! Behavior contract (mirrors puppet.py _grab_rect for the DXGI scope):
-//! - DXGI serves whole outputs only. The caller passes the full output
-//!   size; crops happen after the grab, exactly like the GDI path.
-//! - A duplication session is cached per output index (like the python
-//!   camera cache): first call warms it, later calls reuse it.
-//! - AcquireNextFrame(0) with no new frame is NOT an error when a frame
-//!   is already cached: the cached frame is served (still desktop).
-//!   With no cache yet, one 20 ms settle + retry runs (python parity),
-//!   then the caller falls back to GDI.
-//! - Returned frames must be B8G8R8A8_UNORM; anything else falls back.
-//! - The hardware cursor is typically NOT part of the duplicated surface
-//!   (pointer shape rides a side channel we do not consume); GDI BitBlt
-//!   includes it. No gate can depend on cursor pixels (it moves), and the
-//!   reported cursor position still comes from GetCursorPos as before.
-
 use crate::cap::Img;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -224,9 +192,6 @@ fn check_size(img: &Img, w: i32, h: i32) -> Result<(), String> {
     Ok(())
 }
 
-/// One enumerated DXGI output: desktop rect, owning monitor handle, and
-/// device name, plus the (adapter, output) pair for adapter-aware session
-/// creation and cache lookup — never a flattened index.
 #[derive(Debug, Clone)]
 pub struct DxgiOutput {
     pub adapter: u32,
@@ -236,8 +201,6 @@ pub struct DxgiOutput {
     pub device: String,
 }
 
-/// Enumerate every DXGI output across adapters. Err means "no DXGI
-/// enumeration" (caller falls back to GDI, never surfaced to the wire).
 pub fn dxgi_outputs() -> Result<Vec<DxgiOutput>, String> {
     let factory: windows::Win32::Graphics::Dxgi::IDXGIFactory1 =
         unsafe { CreateDXGIFactory1().map_err(|e| format!("dxgi factory: {e}"))? };
@@ -279,16 +242,6 @@ pub fn dxgi_outputs() -> Result<Vec<DxgiOutput>, String> {
     Ok(out)
 }
 
-/// Match a requested monitor to a DXGI output (adapter, output) pair.
-/// Rules, in order:
-/// (a) desktop-rect equality, (b) owning-monitor handle equality,
-/// (c) device-name equality (case-insensitive), (d) unique size match
-/// (either orientation — a 90/270-rotated output swaps w/h).
-/// Every tier must match EXACTLY one output: clones sharing a rect, a
-/// Monitor handle, or a device name are Err, as are duplicate sizes and
-/// total misses. The caller falls back to GDI with a "dxgi output
-/// unmatched" note rather than serve a wrong monitor (a stale cache hit
-/// would poison the session).
 pub fn pick_output(
     rect: [i32; 4],
     hmon: i64,
@@ -347,10 +300,6 @@ pub fn pick_output(
     }
 }
 
-/// Grab the full desktop of the matched `(adapter, output)` pair (expected
-/// size `w`x`h`). The session is opened on the matched adapter and cached
-/// per pair — never the default adapter by flattened index. Err means
-/// "fall back to GDI" (never surfaced to the wire).
 pub fn dxgi_grab(adapter: u32, output: u32, w: i32, h: i32) -> Result<Img, String> {
     let key = (adapter, output);
     SLOTS.with(|cell| {

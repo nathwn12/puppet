@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Canonical phase-1 docs gate. Single Node ESM file, zero dependencies.
-// Checks: forbidden, versions, generated, checker. No link checking here.
-// Run: node docs-check.mjs [--config docs-check.json] [--report|--strict] [--json]
+
+
+
 
 import fs from 'node:fs';
 import path from 'node:path';

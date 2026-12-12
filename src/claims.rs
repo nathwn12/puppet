@@ -1,4 +1,3 @@
-/// The four tools, one line each, in `tools_list_result` order.
 pub const TOOL_LINES: [(&str, &str); 4] = [
     ("list_windows", "visible top-level windows (hwnd/pid/exe/title/rects/dpi); never changes focus"),
     ("elements", "structured UI elements for one locked window; each entry carries ref and fp"),
@@ -6,12 +5,8 @@ pub const TOOL_LINES: [(&str, &str); 4] = [
     ("do", "lite batch (invoke/click/type/key/set_value/move_window/resize_window/wait_for) against one locked target"),
 ];
 
-/// Which space a coordinate is in. The single rule every tool obeys.
 pub const COORD_RULE: &str = "do x/y under a target are client pixels, except move_window/resize_window, which take screen pixels; elements and list_windows rects are screen pixels; a screenshot pixel maps with screen_x = source.x + round((img_x + 0.5) * source.w / image.w) and the same for y";
 
-/// Every code the server can emit, one entry each. The authoritative list:
-/// a code that is not here does not exist, and a code that is here is
-/// emitted somewhere outside this file.
 pub const ERROR_CODES: &[&str] = &[
     "ambiguous_target",
     "ambiguous_window",
@@ -46,14 +41,6 @@ pub const ERROR_CODES: &[&str] = &[
     "window_minimized",
 ];
 
-/// The verb matrix, derived from `Gate::decide` (`src/gate.rs`): what each
-/// action type can be delivered as, and the code that refuses it when its
-/// precondition is missing.
-///
-/// `class` is one of `posted` (a window message to the locked target),
-/// `pattern` (a UIA pattern on the locked target), `read` (nothing is
-/// delivered) or `refused` (no flag unlocks it). A verb with two rows takes
-/// both paths; the `refused` row of such a verb is its element form.
 pub const REFUSALS: &[(&str, &str, &str)] = &[
     ("invoke", "pattern", "target_required"),
     ("click", "posted", "no_cursor_policy"),
@@ -66,7 +53,6 @@ pub const REFUSALS: &[(&str, &str, &str)] = &[
     ("wait_for", "read", ""),
 ];
 
-/// The invariants (I1–I6), as an agent reads them.
 pub const INVARIANTS: &[(&str, &str)] = &[
     (
         "I1",
@@ -94,8 +80,6 @@ pub const INVARIANTS: &[(&str, &str)] = &[
     ),
 ];
 
-/// The named limits: what this server cannot do, and the readings an agent
-/// gets wrong. A limit an agent cannot read is not a limit.
 pub const LIMITS: &[(&str, &str)] = &[
     (
         "bursts",
@@ -151,8 +135,6 @@ pub const LIMITS: &[(&str, &str)] = &[
     ),
 ];
 
-/// The usage contract a client that has never seen this server reads first.
-/// Assembled from the consts above; no claim is typed twice.
 pub fn instructions() -> String {
     "puppet desktop-control MCP (Windows). Lock one target window per call, revalidated before every action; no focus steal, no pointer move, no clipboard write, and no foreground fallback; the pointer is never in the pixels.\nCoordinates: do x/y under a target are client pixels, except move_window/resize_window, which take screen pixels; elements and list_windows rects are screen pixels; a screenshot pixel maps with screen_x = source.x + round((img_x + 0.5) * source.w / image.w) and the same for y.".to_string()
 }

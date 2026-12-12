@@ -1,9 +1,3 @@
-//! Provenance smoke check: the built binary must carry a commit stamp.
-//!
-//! Safe for the owner's live desktop: `--version` returns from `main` before
-//! any Win32/desktop call and before the stdio pump starts, so this only
-//! spawns the binary and reads its stdout.
-
 #[test]
 fn version_flag_reports_version_and_full_commit() {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_puppet"))

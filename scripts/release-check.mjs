@@ -148,6 +148,6 @@ function printAndExit(code) {
   const w = (s, n) => s.padEnd(n);
   console.log(`${w("CHECK", 18)}${w("RESULT", 8)}DETAIL`);
   for (const [c, r, d] of rows) console.log(`${w(c, 18)}${w(r, 8)}${d}`);
-  try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+  try { rmSync(tmp, { recursive: true, force: true }); } catch {  }
   process.exit(code);
 }

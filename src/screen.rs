@@ -24,20 +24,14 @@ pub struct ShotArgs {
     pub quality: Option<i64>,
     pub grid: bool,
     pub allow_crop_fallback: bool,
-    /// Optional absolute path: the exact encoded bytes are also written to
-    /// this path (parent dirs created) and the payload gains
-    /// `out:{path,bytes,fmt}`. The format follows `fmt` (jpeg by default,
-    /// including when `out` is set and `fmt` is omitted). The inline image still returns.
+
     pub out: Option<String>,
     pub overwrite: bool,
-    /// Structured target lock (object or selector string); wins over
-    /// `window` when present. Captured without activation or restore.
+
     pub target: Option<Value>,
-    /// Optional element path (or `ref` from `elements`): crop the capture to
-    /// that control's rectangle instead of the whole window.
+
     pub element: Option<String>,
-    /// Optional fingerprint the caller verified against its snapshot. A
-    /// mismatch refuses with `stale_ref` and no image.
+
     pub expect_fp: Option<String>,
 }
 
@@ -54,8 +48,6 @@ type WindowResolve = (
     Option<Vec<Map<String, Value>>>,
 );
 
-/// Screenshot domain error: the aggregated text block is unchanged for
-/// legacy clients; P2a reports it as a real tool failure (`isError: true`).
 pub fn shot_err_list(items: Vec<String>) -> String {
     tool_err_blocks(&[text_block(&serde_json::to_string(&items).unwrap())])
 }
@@ -543,8 +535,6 @@ pub fn screenshot_window(a: &ShotArgs) -> String {
     screenshot_ok(&blocks, &Value::Object(cmap))
 }
 
-/// 0-based monitor choice over the `EnumDisplayMonitors` list. Shared by the
-/// GDI rect leg and the DXGI output leg so both index the same monitor.
 pub fn monitor_rect(mons: &[[i32; 4]], display: i64) -> Result<[i32; 4], String> {
     if display < 0 || display >= mons.len() as i64 {
         return Err(format!(
@@ -1191,7 +1181,7 @@ mod tests {
 
     #[test]
     fn overflow_region_elem_rejected_with_shared_error() {
-        let v = serde_json::json!("9223372036854775808"); // i64::MAX + 1
+        let v = serde_json::json!("9223372036854775808");
         assert!(crate::is_int_overflow(&v));
         let region = Some(vec![
             Value::from(0),

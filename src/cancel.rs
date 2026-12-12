@@ -16,54 +16,42 @@ fn reg() -> MutexGuard<'static, HashMap<String, Arc<AtomicBool>>> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Register (or replace) the token for a canonical request-id key.
 pub fn register(id_key: &str) -> Arc<AtomicBool> {
     let token = Arc::new(AtomicBool::new(false));
     reg().insert(id_key.to_string(), token.clone());
     token
 }
 
-/// Remove the token once the call has completed (responded or dropped).
 pub fn remove(id_key: &str) {
     reg().remove(id_key);
 }
 
-/// Flip the token for `id_key`, if it is still registered. Unknown or
-/// already-completed ids are ignored and send no response.
 pub fn cancel(id_key: &str) {
     if let Some(t) = reg().get(id_key) {
         t.store(true, Ordering::SeqCst);
     }
 }
 
-/// Fetch the live token for `id_key`, if still registered.
 pub fn get(id_key: &str) -> Option<Arc<AtomicBool>> {
     reg().get(id_key).cloned()
 }
 
-/// The calling worker thread's current token, if any. Deadline helpers
-/// capture this before spawning so the helper thread shares the real token
-/// (thread-locals do not cross thread::spawn).
 pub fn current_token() -> Option<Arc<AtomicBool>> {
     CURRENT.with(|c| c.borrow().clone())
 }
 
-/// True when token has been flipped.
 pub fn token_cancelled(token: &AtomicBool) -> bool {
     token.load(Ordering::SeqCst)
 }
 
-/// Install the calling worker thread's current token.
 pub fn set_current(token: Arc<AtomicBool>) {
     CURRENT.with(|c| *c.borrow_mut() = Some(token));
 }
 
-/// Clear the calling worker thread's current token.
 pub fn clear_current() {
     CURRENT.with(|c| *c.borrow_mut() = None);
 }
 
-/// True when the calling worker thread's current call was cancelled.
 pub fn cancelled() -> bool {
     CURRENT.with(|c| {
         c.borrow()

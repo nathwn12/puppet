@@ -1,22 +1,3 @@
-//! No-steal invariants, proven at three levels:
-//!
-//! 1. STATIC: the forbidden APIs (`SendInput`, `SetCursorPos`,
-//!    `SetForegroundWindow`, `BringWindowToTop`, `mouse_event`) have ZERO
-//!    call sites anywhere — including `src/gate.rs`, which holds no
-//!    injection API at all. A new call site anywhere turns this test red.
-//! 2. WIRE: `tools/list` declares `target` on every acting/capturing tool and
-//!    does not declare the removed `allow_foreground`/`allow_cursor`/
-//!    `allow_clipboard` flags; a caller that sends them gets a validation
-//!    error.
-//! 3. SERVER: a typed target failure comes back as an MCP tool error with a
-//!    machine-readable `code` (`target_gone` / `bad_target`), never a
-//!    foreground fallback; a gated burst refuses with `no_foreground_policy` /
-//!    `no_cursor_policy` / `unsupported_verb` (clipboard verbs) and reports zero
-//!    events and zero `sendinput_calls`.
-//!
-//! The live read-only check (an existing real window captured without
-//! changing the foreground) is gated by `PUPPET_LIVE_DESKTOP=1`.
-
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -601,20 +582,6 @@ fn fg_outcome(before: i64, after: i64, attributable: bool) -> FgOutcome {
     }
 }
 
-/// The windows this live check must hold the tool answerable for.
-///
-/// The tool runs in its OWN process (`Session::spawn`), so unlike the burst
-/// fixtures a window it activates is not owned by this test's PID — the burst
-/// PID rule alone would call that a third party and let a real steal through.
-/// Attribution here is therefore the union of:
-///
-/// * windows of the server process under test (anything it created),
-/// * the candidate target the call was pointed at, and that target's
-///   descendants (a capture that raises its target lands exactly there),
-/// * windows of this test process (a sibling live test's window).
-///
-/// Everything else — the owner's apps, shell churn, another test binary — is a
-/// third party and is never blamed on the tool.
 struct ToolWindows {
     own_pid: u32,
     server_pid: u32,
