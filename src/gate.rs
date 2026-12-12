@@ -62,7 +62,6 @@ pub(crate) fn no_cursor_policy(verb: &str) -> GateError {
     }
 }
 
-
 pub(crate) fn unsupported_verb(verb: &str) -> GateError {
     GateError {
         code: UNSUPPORTED_VERB,
@@ -234,23 +233,59 @@ mod tests {
                 "{verb} without a target"
             );
         }
-        assert_eq!(code(gate.decide("click", true, false)), Some(NO_CURSOR_POLICY));
-        assert_eq!(code(gate.decide("click", false, false)), Some(NO_CURSOR_POLICY));
-        for verb in ["down", "up", "drag", "scroll", "hotkey", "focus_window", "wait", "clipboard_get"] {
+        assert_eq!(
+            code(gate.decide("click", true, false)),
+            Some(NO_CURSOR_POLICY)
+        );
+        assert_eq!(
+            code(gate.decide("click", false, false)),
+            Some(NO_CURSOR_POLICY)
+        );
+        for verb in [
+            "down",
+            "up",
+            "drag",
+            "scroll",
+            "hotkey",
+            "focus_window",
+            "wait",
+            "clipboard_get",
+        ] {
             assert_eq!(
                 code(gate.decide(verb, false, false)),
                 Some(UNSUPPORTED_VERB),
                 "{verb} is not a lite verb"
             );
         }
-        assert_eq!(code(gate.decide("scroll", true, false)), Some(UNSUPPORTED_VERB));
-        assert_eq!(code(gate.decide("type", false, false)), Some(TARGET_REQUIRED));
-        assert_eq!(code(gate.decide("key", false, false)), Some(TARGET_REQUIRED));
-        assert_eq!(code(gate.decide("invoke", false, true)), Some(TARGET_REQUIRED));
-        assert_eq!(code(gate.decide("set_value", false, true)), Some(TARGET_REQUIRED));
-        assert_eq!(code(gate.decide("click", false, true)), Some(TARGET_REQUIRED));
+        assert_eq!(
+            code(gate.decide("scroll", true, false)),
+            Some(UNSUPPORTED_VERB)
+        );
+        assert_eq!(
+            code(gate.decide("type", false, false)),
+            Some(TARGET_REQUIRED)
+        );
+        assert_eq!(
+            code(gate.decide("key", false, false)),
+            Some(TARGET_REQUIRED)
+        );
+        assert_eq!(
+            code(gate.decide("invoke", false, true)),
+            Some(TARGET_REQUIRED)
+        );
+        assert_eq!(
+            code(gate.decide("set_value", false, true)),
+            Some(TARGET_REQUIRED)
+        );
+        assert_eq!(
+            code(gate.decide("click", false, true)),
+            Some(TARGET_REQUIRED)
+        );
         assert_eq!(gate.decide("wait_for", false, false), Ok(Delivery::None));
-        assert_eq!(code(gate.decide("clipboard_set", false, false)), Some(UNSUPPORTED_VERB));
+        assert_eq!(
+            code(gate.decide("clipboard_set", false, false)),
+            Some(UNSUPPORTED_VERB)
+        );
     }
 
     #[test]
@@ -281,31 +316,88 @@ mod tests {
     #[test]
     fn flags_buy_nothing_no_foreground_path_exists() {
         for gate in [g(false, true, false), g(false, true, true)] {
-            assert_eq!(code(gate.decide("type", false, false)), Some(TARGET_REQUIRED));
-            assert_eq!(code(gate.decide("key", false, false)), Some(TARGET_REQUIRED));
-            assert_eq!(code(gate.decide("hotkey", false, false)), Some(UNSUPPORTED_VERB));
-            assert_eq!(code(gate.decide("down", false, false)), Some(UNSUPPORTED_VERB));
-            assert_eq!(code(gate.decide("click", false, false)), Some(NO_CURSOR_POLICY));
-            assert_eq!(code(gate.decide("focus_window", false, false)), Some(UNSUPPORTED_VERB));
-            assert_eq!(code(gate.decide("move_window", true, false)), Some(TARGET_REQUIRED));
-            assert_eq!(code(gate.decide("move", true, false)), Some(UNSUPPORTED_VERB));
-            assert_eq!(code(gate.decide("resize", true, false)), Some(UNSUPPORTED_VERB));
-            assert_eq!(code(gate.decide("click", true, false)), Some(NO_CURSOR_POLICY));
-            assert_eq!(code(gate.decide("drag", false, false)), Some(UNSUPPORTED_VERB));
-            assert_eq!(code(gate.decide("scroll", true, false)), Some(UNSUPPORTED_VERB));
+            assert_eq!(
+                code(gate.decide("type", false, false)),
+                Some(TARGET_REQUIRED)
+            );
+            assert_eq!(
+                code(gate.decide("key", false, false)),
+                Some(TARGET_REQUIRED)
+            );
+            assert_eq!(
+                code(gate.decide("hotkey", false, false)),
+                Some(UNSUPPORTED_VERB)
+            );
+            assert_eq!(
+                code(gate.decide("down", false, false)),
+                Some(UNSUPPORTED_VERB)
+            );
+            assert_eq!(
+                code(gate.decide("click", false, false)),
+                Some(NO_CURSOR_POLICY)
+            );
+            assert_eq!(
+                code(gate.decide("focus_window", false, false)),
+                Some(UNSUPPORTED_VERB)
+            );
+            assert_eq!(
+                code(gate.decide("move_window", true, false)),
+                Some(TARGET_REQUIRED)
+            );
+            assert_eq!(
+                code(gate.decide("move", true, false)),
+                Some(UNSUPPORTED_VERB)
+            );
+            assert_eq!(
+                code(gate.decide("resize", true, false)),
+                Some(UNSUPPORTED_VERB)
+            );
+            assert_eq!(
+                code(gate.decide("click", true, false)),
+                Some(NO_CURSOR_POLICY)
+            );
+            assert_eq!(
+                code(gate.decide("drag", false, false)),
+                Some(UNSUPPORTED_VERB)
+            );
+            assert_eq!(
+                code(gate.decide("scroll", true, false)),
+                Some(UNSUPPORTED_VERB)
+            );
         }
         let gate = g(true, true, true);
         assert_eq!(gate.decide("type", false, false), Ok(Delivery::Posted));
         assert_eq!(gate.decide("key", false, false), Ok(Delivery::Posted));
-        assert_eq!(code(gate.decide("hotkey", false, false)), Some(UNSUPPORTED_VERB));
+        assert_eq!(
+            code(gate.decide("hotkey", false, false)),
+            Some(UNSUPPORTED_VERB)
+        );
         assert_eq!(gate.decide("click", true, false), Ok(Delivery::Posted));
-        assert_eq!(code(gate.decide("drag", false, false)), Some(UNSUPPORTED_VERB));
+        assert_eq!(
+            code(gate.decide("drag", false, false)),
+            Some(UNSUPPORTED_VERB)
+        );
         assert_eq!(gate.decide("click", false, true), Ok(Delivery::Uia));
-        assert_eq!(code(gate.decide("move", true, false)), Some(UNSUPPORTED_VERB));
-        assert_eq!(code(gate.decide("resize", true, false)), Some(UNSUPPORTED_VERB));
-        assert_eq!(gate.decide("move_window", true, false), Ok(Delivery::Posted));
-        assert_eq!(code(gate.decide("focus_window", false, false)), Some(UNSUPPORTED_VERB));
-        assert_eq!(code(gate.decide("clipboard_set", false, false)), Some(UNSUPPORTED_VERB));
+        assert_eq!(
+            code(gate.decide("move", true, false)),
+            Some(UNSUPPORTED_VERB)
+        );
+        assert_eq!(
+            code(gate.decide("resize", true, false)),
+            Some(UNSUPPORTED_VERB)
+        );
+        assert_eq!(
+            gate.decide("move_window", true, false),
+            Ok(Delivery::Posted)
+        );
+        assert_eq!(
+            code(gate.decide("focus_window", false, false)),
+            Some(UNSUPPORTED_VERB)
+        );
+        assert_eq!(
+            code(gate.decide("clipboard_set", false, false)),
+            Some(UNSUPPORTED_VERB)
+        );
         assert_eq!(
             code(gate.decide("set_value", false, true)),
             Some(BACKGROUND_UNAVAILABLE)
@@ -315,20 +407,47 @@ mod tests {
     #[test]
     fn pointer_verbs_refuse_with_no_cursor_policy() {
         let cursor_only = g(false, false, true);
-        assert_eq!(code(cursor_only.decide("move_window", true, false)), Some(TARGET_REQUIRED));
-        assert_eq!(code(cursor_only.decide("move", true, false)), Some(UNSUPPORTED_VERB));
-        assert_eq!(code(cursor_only.decide("click", true, false)), Some(NO_CURSOR_POLICY));
-        assert_eq!(code(cursor_only.decide("drag", false, false)), Some(UNSUPPORTED_VERB));
-        assert_eq!(code(cursor_only.decide("scroll", true, false)), Some(UNSUPPORTED_VERB));
-        assert_eq!(code(cursor_only.decide("type", false, false)), Some(TARGET_REQUIRED));
+        assert_eq!(
+            code(cursor_only.decide("move_window", true, false)),
+            Some(TARGET_REQUIRED)
+        );
+        assert_eq!(
+            code(cursor_only.decide("move", true, false)),
+            Some(UNSUPPORTED_VERB)
+        );
+        assert_eq!(
+            code(cursor_only.decide("click", true, false)),
+            Some(NO_CURSOR_POLICY)
+        );
+        assert_eq!(
+            code(cursor_only.decide("drag", false, false)),
+            Some(UNSUPPORTED_VERB)
+        );
+        assert_eq!(
+            code(cursor_only.decide("scroll", true, false)),
+            Some(UNSUPPORTED_VERB)
+        );
+        assert_eq!(
+            code(cursor_only.decide("type", false, false)),
+            Some(TARGET_REQUIRED)
+        );
         let both = g(false, true, true);
         assert_eq!(
             both.decide("move_window", true, false).unwrap_err().code,
             TARGET_REQUIRED
         );
-        assert_eq!(code(both.decide("click", true, false)), Some(NO_CURSOR_POLICY));
-        assert_eq!(code(both.decide("drag", false, false)), Some(UNSUPPORTED_VERB));
-        assert_eq!(code(both.decide("scroll", true, false)), Some(UNSUPPORTED_VERB));
+        assert_eq!(
+            code(both.decide("click", true, false)),
+            Some(NO_CURSOR_POLICY)
+        );
+        assert_eq!(
+            code(both.decide("drag", false, false)),
+            Some(UNSUPPORTED_VERB)
+        );
+        assert_eq!(
+            code(both.decide("scroll", true, false)),
+            Some(UNSUPPORTED_VERB)
+        );
     }
 
     #[test]
@@ -370,8 +489,14 @@ mod tests {
             code(gate.decide("set_value", false, true)),
             Some(BACKGROUND_UNAVAILABLE)
         );
-        assert_eq!(gate.decide("move_window", true, false), Ok(Delivery::Posted));
-        assert_eq!(gate.decide("resize_window", true, false), Ok(Delivery::Posted));
+        assert_eq!(
+            gate.decide("move_window", true, false),
+            Ok(Delivery::Posted)
+        );
+        assert_eq!(
+            gate.decide("resize_window", true, false),
+            Ok(Delivery::Posted)
+        );
         let e = gate.decide("click", false, false).unwrap_err();
         assert_eq!(e.code, BACKGROUND_UNAVAILABLE);
         assert!(e.text().contains("needs exact client x/y"), "{}", e.text());
@@ -436,5 +561,4 @@ mod tests {
             );
         }
     }
-
 }

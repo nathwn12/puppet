@@ -305,8 +305,9 @@ fn row_of(hwnd: i64) -> Option<Row> {
 /// Visible top-level windows, z-order. Hidden/tool windows are excluded so
 /// `exe:`/`pid:` never picks a window the caller cannot see; an explicit
 /// `hwnd` bypasses enumeration (fixtures, message-only windows).
-static ROW_CACHE: LazyLock<Mutex<Option<(Instant, Vec<Row>)>>> =
-    LazyLock::new(|| Mutex::new(None));
+type RowCacheEntry = (Instant, Vec<Row>);
+
+static ROW_CACHE: LazyLock<Mutex<Option<RowCacheEntry>>> = LazyLock::new(|| Mutex::new(None));
 
 pub fn rows() -> Vec<Row> {
     {

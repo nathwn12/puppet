@@ -584,11 +584,6 @@ fn next_scripted_fg() -> Option<i64> {
     })
 }
 
-#[cfg(test)]
-fn script_foreground(values: &[i64]) {
-    FG_SCRIPT.with(|s| *s.borrow_mut() = values.to_vec());
-}
-
 fn foreground_window() -> HWND {
     #[cfg(test)]
     if let Some(h) = next_scripted_fg() {
@@ -887,7 +882,7 @@ pub fn dispatch_screenshot(a: &ShotArgs) -> String {
     let has_element = a.element.as_deref().is_some_and(|s| !s.trim().is_empty());
     if has_element && a.window.is_none() && a.target.is_none() {
         return shot_err_list(vec![
-            "error: bad_window: element needs window or target".to_string(),
+            "error: bad_window: element needs window or target".to_string()
         ]);
     }
     let has_fp = a.expect_fp.as_deref().is_some_and(|s| !s.trim().is_empty());
@@ -955,8 +950,13 @@ mod tests {
         let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/screen.rs"))
             .expect("screen.rs readable");
         let locate = src.find("locate_element(hwnd").expect("element locate");
-        let pre = src[..locate].rfind("dwm_rect(hwnd)").expect("pre-locate origin read");
-        let post = locate + src[locate..].find("dwm_rect(hwnd)").expect("post-locate origin read");
+        let pre = src[..locate]
+            .rfind("dwm_rect(hwnd)")
+            .expect("pre-locate origin read");
+        let post = locate
+            + src[locate..]
+                .find("dwm_rect(hwnd)")
+                .expect("post-locate origin read");
         assert!(
             pre < locate && post > locate,
             "the capture origin must be checked around locate: pre={pre} locate={locate} post={post}"

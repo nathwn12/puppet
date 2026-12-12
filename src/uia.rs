@@ -38,8 +38,7 @@ use windows_sys::Win32::System::Com::{
 };
 use windows_sys::Win32::UI::Accessibility::{
     CUIAutomation, UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_RangeValuePatternId,
-    UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId,
-    UIA_ValuePatternId,
+    UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
 };
 
 const IID_IUIAUTOMATION: GUID = GUID::from_u128(0x30cbe57d_d9d0_452a_ab13_7ac5ac4825ee);
@@ -323,7 +322,6 @@ fn expand_state_raw(pat: &Iface) -> Result<i32, HRESULT> {
     }
 }
 
-
 /// Human name for an ExpandCollapseState value (windows 0.61 numbering).
 pub fn expand_state_name(state: i32) -> &'static str {
     match state {
@@ -602,7 +600,6 @@ impl Pager {
         self.finished = true;
         PageAction::Stop
     }
-
 }
 
 impl Walk {
@@ -994,7 +991,11 @@ fn uia_activate_inner(hwnd: i64, path: &str, expect_fp: &str) -> (bool, String, 
                     return (false, "uia-invoke".to_string(), Some(msg));
                 }
                 if crate::cancel::cancelled() {
-                    return (false, "uia-invoke".to_string(), Some(crate::deadline::cancelled_text("uia-invoke")));
+                    return (
+                        false,
+                        "uia-invoke".to_string(),
+                        Some(crate::deadline::cancelled_text("uia-invoke")),
+                    );
                 }
                 let hr = fire_pattern(&pat);
                 if hr == 0 {
@@ -1029,7 +1030,11 @@ fn uia_activate_inner(hwnd: i64, path: &str, expect_fp: &str) -> (bool, String, 
                     return (false, "uia-select".to_string(), Some(msg));
                 }
                 if crate::cancel::cancelled() {
-                    return (false, "uia-select".to_string(), Some(crate::deadline::cancelled_text("uia-select")));
+                    return (
+                        false,
+                        "uia-select".to_string(),
+                        Some(crate::deadline::cancelled_text("uia-select")),
+                    );
                 }
                 let hr = fire_pattern(&pat);
                 if hr == 0 {
@@ -1064,7 +1069,11 @@ fn uia_activate_inner(hwnd: i64, path: &str, expect_fp: &str) -> (bool, String, 
                     return (false, "uia-toggle".to_string(), Some(msg));
                 }
                 if crate::cancel::cancelled() {
-                    return (false, "uia-toggle".to_string(), Some(crate::deadline::cancelled_text("uia-toggle")));
+                    return (
+                        false,
+                        "uia-toggle".to_string(),
+                        Some(crate::deadline::cancelled_text("uia-toggle")),
+                    );
                 }
                 let hr = fire_pattern(&pat);
                 if hr == 0 {
@@ -1265,7 +1274,6 @@ fn uia_range_value_inner(hwnd: i64, path: &str) -> Result<f64, String> {
     range_f64(&pat, IDX_RANGE_VALUE)
         .map_err(|hr| format!("uia-set-value value read failed: {}", crate::hr_text(hr)))
 }
-
 
 /// Read the full TextPattern document text for the UIA element at `path`.
 /// Read-only (no focus/input); Err when the pattern is missing or the
@@ -1638,5 +1646,4 @@ mod tests {
         assert_eq!(expand_state_name(3), "LeafNode");
         assert_eq!(expand_state_name(99), "Unknown");
     }
-
 }

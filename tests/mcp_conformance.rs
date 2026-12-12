@@ -449,14 +449,23 @@ fn assert_invalid_request(resp: &Value, what: &str) {
 fn resources_list_is_method_not_found_when_not_advertised() {
     let mut s = Session::spawn();
     let init = s.send(&frame(1, "initialize", init_params("2025-11-25")));
-    assert!(init.get("result").is_some(), "initialize must succeed, got: {init}");
+    assert!(
+        init.get("result").is_some(),
+        "initialize must succeed, got: {init}"
+    );
     let caps = init["result"]["capabilities"].clone();
-    assert!(caps.get("resources").is_none(), "resources must not be advertised: {caps}");
+    assert!(
+        caps.get("resources").is_none(),
+        "resources must not be advertised: {caps}"
+    );
     let resp = s.send(&frame(2, "resources/list", serde_json::json!({})));
     let err = resp.get("error").expect("resources/list must error");
-    assert_eq!(err.get("code").and_then(|v| v.as_i64()), Some(-32601), "got: {resp}");
+    assert_eq!(
+        err.get("code").and_then(|v| v.as_i64()),
+        Some(-32601),
+        "got: {resp}"
+    );
 }
-
 
 #[test]
 fn strict_framing_rejects_batch_bad_jsonrpc_and_scalar() {

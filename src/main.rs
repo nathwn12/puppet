@@ -20,8 +20,8 @@ use windows_sys::Win32::Security::{
     GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
-    QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwareness, SetProcessDpiAwarenessContext,
@@ -734,7 +734,6 @@ fn err_result_text(s: &str) -> String {
     )
 }
 
-
 /// P2a screenshot success: text/image blocks byte-identical, plus the
 /// coordinate-map object as `structuredContent` (no base64 duplication;
 /// the optional third elements block stays text-only).
@@ -952,7 +951,6 @@ pub(crate) fn process_created(pid: u32) -> Option<u64> {
     }
 }
 
-
 pub(crate) fn pid_of(hwnd: HWND) -> u32 {
     unsafe {
         let mut pid: u32 = 0;
@@ -1085,7 +1083,6 @@ fn client_rect_screen(hwnd: HWND) -> Vec<i32> {
     }
 }
 
-
 pub(crate) fn window_info_trimmed(hwnd: HWND) -> Option<Map<String, Value>> {
     unsafe {
         if IsWindowVisible(hwnd) == 0 {
@@ -1104,11 +1101,20 @@ pub(crate) fn window_info_trimmed(hwnd: HWND) -> Option<Map<String, Value>> {
         m.insert("title".to_string(), Value::from(win_text(hwnd)));
         m.insert(
             "rect".to_string(),
-            Value::from(vec![rc.left as i64, rc.top as i64, rc.right as i64, rc.bottom as i64]),
+            Value::from(vec![
+                rc.left as i64,
+                rc.top as i64,
+                rc.right as i64,
+                rc.bottom as i64,
+            ]),
         );
         m.insert(
             "dwm_rect".to_string(),
-            Value::from(dwm.iter().map(|v| Value::from(*v as i64)).collect::<Vec<_>>()),
+            Value::from(
+                dwm.iter()
+                    .map(|v| Value::from(*v as i64))
+                    .collect::<Vec<_>>(),
+            ),
         );
         m.insert(
             "client_rect".to_string(),
