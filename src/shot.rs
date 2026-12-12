@@ -556,10 +556,7 @@ fn win32_all(hwnd: HWND, offset: usize) -> Result<Vec<Map<String, Value>>, Strin
         e.insert("invokable".to_string(), Value::from(inv));
         e.insert("path".to_string(), Value::from(i.to_string()));
         e.insert("hwnd".to_string(), Value::from(*h as i64));
-        e.insert(
-            "ref".to_string(),
-            Value::from(format!("{key}.{i}")),
-        );
+        e.insert("ref".to_string(), Value::from(format!("{key}.{i}")));
         e.insert(
             "fp".to_string(),
             Value::from(element_fp(&role, &name, &aid, inv)),
@@ -1047,7 +1044,6 @@ pub fn elements_object(
     );
     o
 }
-
 
 #[cfg(test)]
 mod tests {

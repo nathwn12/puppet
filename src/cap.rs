@@ -460,7 +460,6 @@ fn gray(r: u8, g: u8, b: u8) -> u8 {
     ((r as u32 * 299 + g as u32 * 587 + b as u32 * 114 + 500) / 1000) as u8
 }
 
-
 pub fn detector_verdict(img: &Img) -> Verdict {
     let w = img.w as usize;
     let h = img.h as usize;
@@ -909,10 +908,6 @@ pub fn encode_jpeg(img: &Img, q: u8) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-/// Decode PNG bytes to RGB pixels. RGB and RGBA (alpha dropped) plus
-/// 8-bit grayscale decode; anything else is a typed refusal, never a
-/// guess (a palette/misdepth frame must not diff against raw RGB).
-
 /// Write already-encoded capture bytes to `path` (parent dirs created).
 /// `path` must be absolute; a write failure is a typed refusal, never a
 /// silent drop of the file half of the call.
@@ -1140,12 +1135,16 @@ mod tests {
     fn write_bytes_out_refuses_relative_and_existing_without_overwrite() {
         let rel = write_bytes_out("relative-shot.bin", b"x", false)
             .expect_err("a relative out path must refuse");
-        assert!(rel.starts_with("error: bad_out: out must be an absolute path"), "{rel}");
+        assert!(
+            rel.starts_with("error: bad_out: out must be an absolute path"),
+            "{rel}"
+        );
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("puppet-out-test-{}-{nanos}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("puppet-out-test-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("test dir");
         let path = dir.join("shot.bin");
         let abs = path.to_str().expect("utf8 temp path");
@@ -1153,9 +1152,16 @@ mod tests {
         assert_eq!(std::fs::read(&path).expect("read back"), b"one");
         let err = write_bytes_out(abs, b"two", false)
             .expect_err("an existing out file must refuse without overwrite");
-        assert!(err.starts_with("error: bad_out: out already exists"), "{err}");
+        assert!(
+            err.starts_with("error: bad_out: out already exists"),
+            "{err}"
+        );
         assert!(err.contains("overwrite:true"), "{err}");
-        assert_eq!(std::fs::read(&path).expect("unchanged"), b"one", "refusal must not truncate");
+        assert_eq!(
+            std::fs::read(&path).expect("unchanged"),
+            b"one",
+            "refusal must not truncate"
+        );
         write_bytes_out(abs, b"two!", true).expect("explicit overwrite replaces");
         assert_eq!(std::fs::read(&path).expect("overwritten"), b"two!");
         let _ = std::fs::remove_dir_all(&dir);

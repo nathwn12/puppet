@@ -566,11 +566,7 @@ fn payload_conforms_to_own_output_schema() {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let r = s.result(
-        next_id(),
-        "elements",
-        serde_json::json!({"title": ambig}),
-    );
+    let r = s.result(next_id(), "elements", serde_json::json!({"title": ambig}));
     assert_eq!(
         r.get("isError"),
         Some(&Value::from(true)),
@@ -586,7 +582,13 @@ fn payload_conforms_to_own_output_schema() {
             "ambiguous target must name both candidates, got: {sc}"
         );
     }
-    assert_conforms(&schemas, &mut coverage, "elements", &r, "elements ambiguous");
+    assert_conforms(
+        &schemas,
+        &mut coverage,
+        "elements",
+        &r,
+        "elements ambiguous",
+    );
     drop(_fx1);
     drop(_fx2);
 
