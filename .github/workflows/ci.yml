@@ -1,8 +1,15 @@
 # nathwn12 house CI - one shape, adapted to puppet.
-# Required context from main protection: `build`. Keep that job name.
+# Required context from main protection: `build`. That name is now the
+# aggregator job at the bottom: it needs every parallel leg and fails if any
+# leg fails, so the protected context stays exactly `build`.
 # Specialised steps kept: gitleaks and the payload-vs-schema conformance test.
 # Scope comes from the GitHub API (fetch-depth: 1); docs-only changes skip
-# steps, never the trigger, so the check still reports green.
+# steps in every leg, never the trigger, so the check still reports green.
+# Speed shape (2026-12-12): the three independent suites run as parallel jobs
+# instead of one sequential job, so wall time is the slowest leg, not the sum.
+# `cargo check` is gone: `cargo clippy --all-targets` already type-checks every
+# target. The envelope conformance test no longer gets its own cargo
+# invocation: it is one test target inside the release test run below.
 name: ci
 
 on:
@@ -25,7 +32,65 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
+  fast:
+    name: fast gates (fmt, docs, gitleaks)
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Scope from the API
+        id: scope
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          docs='^(.*\.md|docs/.*|LICEN[CS]E(\.md)?)$'
+          files=""
+          code=true
+          if [ "$EVENT" = "pull_request" ]; then
+            files="$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename')"
+          elif [ "$EVENT" = "push" ] && [ -n "$BEFORE" ] && [ "${BEFORE//0/}" != "" ]; then
+            files="$(gh api "repos/$REPO/compare/$BEFORE...$SHA" --paginate --jq '.files[].filename')"
+          fi
+          if [ -n "$files" ] && ! grep -qvE "$docs" < <(printf '%s\n' "$files"); then
+            code=false
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@4b54d2ecfeb0fc349341b7929a580d09d9e2479b # 1.87.0
+        if: steps.scope.outputs.code == 'true'
+        with:
+          components: rustfmt
+      - name: fmt
+        if: steps.scope.outputs.code == 'true'
+        run: cargo fmt --all --check
+      - name: docs-check
+        if: steps.scope.outputs.code == 'true'
+        run: node docs-check.mjs --strict
+      - name: gitleaks
+        if: steps.scope.outputs.code == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $Version = '8.24.3'
+          $Url = "https://github.com/gitleaks/gitleaks/releases/download/v$Version/gitleaks_${Version}_windows_x64.zip"
+          $Zip = Join-Path $env:TEMP "gitleaks_$Version.zip"
+          $Dir = Join-Path $env:TEMP "gitleaks_$Version"
+          Invoke-WebRequest -Uri $Url -OutFile $Zip
+          if (Test-Path $Dir) { Remove-Item -Recurse -Force $Dir }
+          Expand-Archive -Path $Zip -DestinationPath $Dir
+          & (Join-Path $Dir 'gitleaks.exe') detect --source . --config .gitleaks.toml --redact --no-banner
+
+  clippy:
+    name: clippy
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
@@ -53,46 +118,65 @@ jobs:
           elif [ "$EVENT" = "push" ] && [ -n "$BEFORE" ] && [ "${BEFORE//0/}" != "" ]; then
             files="$(gh api "repos/$REPO/compare/$BEFORE...$SHA" --paginate --jq '.files[].filename')"
           fi
-          if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE "$docs"; then
+          if [ -n "$files" ] && ! grep -qvE "$docs" < <(printf '%s\n' "$files"); then
             code=false
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@4b54d2ecfeb0fc349341b7929a580d09d9e2479b # 1.87.0
         if: steps.scope.outputs.code == 'true'
         with:
-          components: rustfmt, clippy
+          components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.scope.outputs.code == 'true'
         with:
-          key: ci-1.87.0
-      - name: fmt
-        if: steps.scope.outputs.code == 'true'
-        run: cargo fmt --all --check
+          key: ci-clippy-1.87.0
+          cache-on-failure: true
       - name: clippy
         if: steps.scope.outputs.code == 'true'
         run: cargo clippy --all-targets --locked -- -D warnings
-      - name: docs-check
-        if: steps.scope.outputs.code == 'true'
-        run: node docs-check.mjs --strict
-      - name: gitleaks
-        if: steps.scope.outputs.code == 'true'
-        shell: pwsh
+
+  test:
+    name: test (release)
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Scope from the API
+        id: scope
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $Version = '8.24.3'
-          $Url = "https://github.com/gitleaks/gitleaks/releases/download/v$Version/gitleaks_${Version}_windows_x64.zip"
-          $Zip = Join-Path $env:TEMP "gitleaks_$Version.zip"
-          $Dir = Join-Path $env:TEMP "gitleaks_$Version"
-          Invoke-WebRequest -Uri $Url -OutFile $Zip
-          if (Test-Path $Dir) { Remove-Item -Recurse -Force $Dir }
-          Expand-Archive -Path $Zip -DestinationPath $Dir
-          & (Join-Path $Dir 'gitleaks.exe') detect --source . --config .gitleaks.toml --redact --no-banner
-      - name: check (compile, no link)
+          set -euo pipefail
+          docs='^(.*\.md|docs/.*|LICEN[CS]E(\.md)?)$'
+          files=""
+          code=true
+          if [ "$EVENT" = "pull_request" ]; then
+            files="$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename')"
+          elif [ "$EVENT" = "push" ] && [ -n "$BEFORE" ] && [ "${BEFORE//0/}" != "" ]; then
+            files="$(gh api "repos/$REPO/compare/$BEFORE...$SHA" --paginate --jq '.files[].filename')"
+          fi
+          if [ -n "$files" ] && ! grep -qvE "$docs" < <(printf '%s\n' "$files"); then
+            code=false
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@4b54d2ecfeb0fc349341b7929a580d09d9e2479b # 1.87.0
         if: steps.scope.outputs.code == 'true'
-        run: cargo check --locked
-      - name: conformance (payload vs own outputSchema)
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.scope.outputs.code == 'true'
-        run: cargo test --release --locked --test envelope_truth
+        with:
+          key: ci-test-1.87.0
+          cache-on-failure: true
+      # Includes the envelope_truth conformance target (payload vs own
+      # outputSchema); none of its tests match the live_ skips below.
       - name: test (blocking; display-dependent tests filtered)
         if: steps.scope.outputs.code == 'true'
         run: cargo test --release --locked -- --skip shot::tests::live_ --skip burst::tests::live_ --skip target::tests::live_ --skip serve::tests::elements_live_
@@ -102,11 +186,29 @@ jobs:
         run: |
           cargo build --release --locked
           node scripts/mcp-conformance.mjs --bin target/release/puppet.exe
-      - name: Scope
-        if: always()
+
+  build:
+    name: build
+    needs: [fast, clippy, test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: aggregate legs
         shell: bash
         run: |
-          echo "scope: ${{ steps.scope.outputs.code == 'true' && 'code changed - full gate ran' || 'docs-only - build skipped, check stays green' }}"
+          fail=0
+          for r in '${{ needs.fast.result }}' '${{ needs.clippy.result }}' '${{ needs.test.result }}'; do
+            echo "leg result: $r"
+            if [ "$r" = "failure" ] || [ "$r" = "cancelled" ]; then
+              fail=1
+            fi
+          done
+          if [ "$fail" = 1 ]; then
+            echo "one or more legs failed or were cancelled"
+            exit 1
+          fi
+          echo "all legs green (docs-only scope skips report success here too)"
 
   advisory-env-dependent:
     name: advisory env-dependent suites
