@@ -26,16 +26,21 @@ granular token), and locally npm >= 11.5.1 with Node >= 22.14.0
    that contains it and put its SHA in the `commit` input: that input only
    asserts ancestry, it never picks the tree.
 
-   The run builds the crate with the pinned toolchain (1.87.0, per
-   `rust-toolchain.toml`), runs the suite, closes `## [Unreleased]` into
-   `## [X.Y.Z]` and uses that section as the release body, assembles the
+   The run is one solo job: it refuses unless a successful CI `build`
+   check-run already exists for the dispatched commit (read back over the
+   GitHub API; `skip_ci_gate` on dispatch is the only override), then builds
+   the crate with the pinned toolchain (1.87.0, per `rust-toolchain.toml`),
+   runs the suite, closes `## [Unreleased]` into `## [X.Y.Z]`, assembles the
    server runtime bundle, and fills `engine-manifest.json` with hashes
-   computed from the REAL artifacts. The tag is created by the publish job
-   immediately before `npm publish`; no GitHub Release page is created or
-   amended — so nothing exists until the whole gate is green. Its `npm publish`
-   step FAILS on the very first release (no trusted publisher yet) — expected,
-   not a problem. Nothing
-   reaches npm.
+   computed from the REAL artifacts. The tag is created immediately before
+   `npm publish`. This workflow creates no GitHub Release page: on a `v*` tag
+   push the CI workflow creates that page independently, with the derived
+   changelog section as its notes. Its `npm publish` step FAILS on the very
+   first release (no trusted publisher yet) — expected, not a problem.
+   Nothing reaches npm. A rerun is resumable: if the registry already serves
+   this version from the same commit (`gitHead` matches), publish is skipped
+   as success and the read-back verifies `gitHead` (72 attempts, 5 s apart);
+   a version already published from a different commit fails as a conflict.
 
    A `v*` tag push still runs the workflow, and is now only for re-running an
    existing release: the tag must name the version the history derives.
@@ -66,7 +71,7 @@ granular token), and locally npm >= 11.5.1 with Node >= 22.14.0
 
 5. Within 2 DAYS of configuring, land the first workflow publish: cut the
    next version (checklist below) and dispatch the workflow with `dry_run`
-   off. The publish job then publishes over OIDC with automatic provenance —
+   off. The release job then publishes over OIDC with automatic provenance —
    no `--provenance` flag, no token. After that no long-lived tokens are
    stored anywhere. If the window lapses, the trust configuration
    expires: reconfigure and retry. Note the manually published version
@@ -74,9 +79,11 @@ granular token), and locally npm >= 11.5.1 with Node >= 22.14.0
    publish rides the NEXT version.
 
 6. Ongoing. Every release dispatch (and every `v*` tag push) creates one tag
-   and one npm publish — no GitHub Release page — always from the same derived
-   version and commit. Never `npm publish` by hand again, and never publish
-   anything but a workflow-built `npm-package` artifact.
+   and one npm publish, always from the same derived version and commit. The
+   GitHub Release page comes from the CI workflow on the tag push, never from
+   the npm workflow, and the two never wait on each other. Never
+   `npm publish` by hand again, and never publish anything but the
+   workflow-staged package.
 
 ## Version checklist (one version everywhere)
 
@@ -128,10 +135,11 @@ Before landing a release commit, in this order (all three are read-only):
    `feat`/`fix`/`perf`/breaking commit, an empty `## [Unreleased]`, or a
    manifest that does not already carry the derived version.
 2. `node scripts/check-release-workflow.mjs` — asserts the release lane's own
-   shape: derive before every version assert, no step that writes a version,
-   the changelog closed after the test, the tag created in the publish job
-   immediately before `npm publish`, no GitHub Release page, and no `version`
-   input.
+   shape: one solo job with no `needs`, derive before every version assert,
+   the CI check-run gate (`skip_ci_gate` the only override), no step that
+   writes a version, the changelog closed after the test, the tag created
+   immediately before `npm publish`, `gitHead` idempotency and read-back, no
+   GitHub Release page from the npm workflow, and no `version` input.
 3. `node scripts/release-check.mjs` — packs `npm/` exactly as npm would,
    extracts `engine-manifest.json` from the tarball with Node's `zlib` plus a
    minimal tar reader (no new dependency), and asserts `serverVersion` equals

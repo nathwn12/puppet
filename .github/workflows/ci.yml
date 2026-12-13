@@ -16,6 +16,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
 
 permissions:
@@ -244,3 +245,48 @@ jobs:
             echo "PUPPET_LIVE_DESKTOP=1 cargo test --release --locked"
             echo "Result: $RESULT"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  github-release:
+    name: github release (tag)
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: derive release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/derive-release.mjs --json > "$RUNNER_TEMP/derive.json"
+          version="$(node -p "JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')).version" "$RUNNER_TEMP/derive.json")"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not name the derived version v$version"
+            exit 1
+          fi
+          node scripts/derive-release.mjs --changelog --notes-out dist/release-notes.md
+      - name: create the GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "GitHub Release $tag already exists; leaving unchanged"
+            exit 0
+          fi
+          if [ -s dist/release-notes.md ]; then
+            gh release create "$tag" --title "$tag" --notes-file dist/release-notes.md
+          else
+            gh release create "$tag" --title "$tag" --generate-notes
+          fi
+          echo "created GitHub Release $tag"
