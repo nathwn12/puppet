@@ -630,10 +630,6 @@ pub fn py_dumps(v: &Value) -> String {
     py_dumps_sep(v, ": ", ", ")
 }
 
-pub fn py_dumps_compact(v: &Value) -> String {
-    py_dumps_sep(v, ":", ",")
-}
-
 pub fn py_repr_value(v: &Value) -> String {
     match v {
         Value::Null => "None".to_string(),

@@ -12,7 +12,6 @@ static MSG_MOUSEUP: AtomicU64 = AtomicU64::new(0);
 static MSG_MOUSEMOVE: AtomicU64 = AtomicU64::new(0);
 static MSG_KEYDOWN: AtomicU64 = AtomicU64::new(0);
 static MSG_CHAR: AtomicU64 = AtomicU64::new(0);
-static MSG_WHEEL: AtomicU64 = AtomicU64::new(0);
 
 pub fn reset_msg_counts() {
     MSG_MOUSEDOWN.store(0, Ordering::SeqCst);
@@ -20,7 +19,6 @@ pub fn reset_msg_counts() {
     MSG_MOUSEMOVE.store(0, Ordering::SeqCst);
     MSG_KEYDOWN.store(0, Ordering::SeqCst);
     MSG_CHAR.store(0, Ordering::SeqCst);
-    MSG_WHEEL.store(0, Ordering::SeqCst);
 }
 
 pub fn msg_counts() -> (u64, u64, u64, u64, u64) {
@@ -31,10 +29,6 @@ pub fn msg_counts() -> (u64, u64, u64, u64, u64) {
         MSG_KEYDOWN.load(Ordering::SeqCst),
         MSG_CHAR.load(Ordering::SeqCst),
     )
-}
-
-pub fn wheel_count() -> u64 {
-    MSG_WHEEL.load(Ordering::SeqCst)
 }
 
 static SWALLOWED_KEYS: std::sync::LazyLock<
@@ -99,9 +93,6 @@ unsafe extern "system" fn fixture_wndproc(hwnd: HWND, msg: u32, w: usize, l: isi
         }
         WM_CHAR => {
             MSG_CHAR.fetch_add(1, Ordering::SeqCst);
-        }
-        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
-            MSG_WHEEL.fetch_add(1, Ordering::SeqCst);
         }
         _ => {}
     }
