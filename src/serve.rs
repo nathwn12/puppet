@@ -595,8 +595,9 @@ fn call_list_windows(args: &Map<String, Value>) -> String {
         return err_result_text(&verr_text("list_windows", &errs));
     }
     let mut out: Vec<Map<String, Value>> = Vec::new();
+    let mut cache: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
     for h in crate::enum_windows() {
-        if let Some(info) = crate::window_info_trimmed(h) {
+        if let Some(info) = crate::window_info_trimmed(h, &mut cache) {
             out.push(info);
         }
     }

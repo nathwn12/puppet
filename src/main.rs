@@ -911,6 +911,15 @@ pub(crate) fn exe_of_pid(pid: u32) -> String {
     }
 }
 
+pub(crate) fn exe_of_pid_cached(pid: u32, cache: &mut HashMap<u32, String>) -> String {
+    if let Some(v) = cache.get(&pid) {
+        return v.clone();
+    }
+    let v = exe_of_pid(pid);
+    cache.insert(pid, v.clone());
+    v
+}
+
 pub(crate) fn process_created(pid: u32) -> Option<u64> {
     if pid == 0 {
         return None;
@@ -1047,7 +1056,10 @@ pub(crate) fn window_elevated(hwnd: HWND) -> Option<bool> {
     process_elevated(pid)
 }
 
-pub(crate) fn window_info_trimmed(hwnd: HWND) -> Option<Map<String, Value>> {
+pub(crate) fn window_info_trimmed(
+    hwnd: HWND,
+    cache: &mut HashMap<u32, String>,
+) -> Option<Map<String, Value>> {
     unsafe {
         if IsWindowVisible(hwnd) == 0 {
             return None;
@@ -1061,7 +1073,10 @@ pub(crate) fn window_info_trimmed(hwnd: HWND) -> Option<Map<String, Value>> {
         let mut m = Map::new();
         m.insert("hwnd".to_string(), Value::from(hwnd as i64));
         m.insert("pid".to_string(), Value::from(pid as i64));
-        m.insert("exe".to_string(), Value::from(exe_of_pid(pid)));
+        m.insert(
+            "exe".to_string(),
+            Value::from(exe_of_pid_cached(pid, cache)),
+        );
         m.insert("title".to_string(), Value::from(win_text(hwnd)));
         m.insert(
             "rect".to_string(),
@@ -1108,6 +1123,7 @@ fn candidates() -> Vec<Cand> {
     unsafe {
         let fg = GetForegroundWindow();
         let mut rows: Vec<Cand> = Vec::new();
+        let mut cache: HashMap<u32, String> = HashMap::new();
         for h in enum_windows() {
             if IsWindowVisible(h) == 0 {
                 continue;
@@ -1116,7 +1132,7 @@ fn candidates() -> Vec<Cand> {
             rows.push(Cand {
                 hwnd: h,
                 pid,
-                exe: exe_of_pid(pid),
+                exe: exe_of_pid_cached(pid, &mut cache),
                 title: win_text(h),
                 class: win_class(h),
                 foreground: h == fg,
