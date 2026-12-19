@@ -1252,16 +1252,38 @@ pub mod uia;
 const GIT_SHA: &str = env!("PUPPET_GIT_SHA");
 const GIT_DIRTY: &str = env!("PUPPET_GIT_DIRTY");
 
+const USAGE: &str = "\
+Usage: puppet [OPTIONS]
+
+Serve MCP over stdio. With no arguments this is what an MCP client uses.
+
+Options:
+  --help, -h       Print this help to stdout and exit 0
+  --version, -V    Print the version to stdout and exit 0
+
+Any other argument (or extra arguments alongside --help/--version) prints
+this usage to stderr and exits 2.
+";
+
 fn main() {
-    if std::env::args_os()
-        .skip(1)
-        .any(|a| a == "--version" || a == "-V")
-    {
-        println!(
-            "puppet {} ({GIT_SHA}{GIT_DIRTY})",
-            env!("CARGO_PKG_VERSION")
-        );
-        return;
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    match args.as_slice() {
+        [] => {}
+        [only] if only == "--help" || only == "-h" => {
+            print!("{USAGE}");
+            return;
+        }
+        [only] if only == "--version" || only == "-V" => {
+            println!(
+                "puppet {} ({GIT_SHA}{GIT_DIRTY})",
+                env!("CARGO_PKG_VERSION")
+            );
+            return;
+        }
+        _ => {
+            eprint!("{USAGE}");
+            std::process::exit(2);
+        }
     }
     unsafe {
         if SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) == 0 {

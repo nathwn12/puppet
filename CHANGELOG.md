@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Tree formatted and clippy errors cleared so the required `build` gate passes on main again; the blocking CI job now skips live-desktop fixture tests, so display-dependent tests no longer flake the required gate.
+- `puppet.exe` CLI arguments are now strict (gauntlet batch1): `--help`/`-h` print usage to stdout and exit 0; unknown arguments and extra arguments alongside `--help`/`--version` print usage to stderr and exit 2. Previously any argument silently served stdio MCP. No-args stdio serving and `--version`/`-V` output are unchanged.
 
 ### Changed
 - Dependabot Actions bumps, a dated 9.0.0 changelog section, and a code-comment purge. No launcher or engine behaviour change beyond the CI fixes above.

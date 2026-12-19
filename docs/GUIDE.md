@@ -132,7 +132,9 @@ gets `-32603 Server busy` immediately — it is refused, not queued.
 | Flag | Default | Effect |
 | --- | --- | --- |
 | *(no args)* | — | Serve MCP over stdio. This is what an MCP client uses. |
+| `--help`, `-h` | off | Print usage to stdout and exit 0 before any Win32 call or the stdio pump. |
 | `--version`, `-V` | off | Print `puppet <version> (<git sha>)` and exit 0 before any Win32 call or the stdio pump. |
+| *(anything else)* | — | Print usage to stderr and exit 2. Unknown arguments and extra arguments alongside `--help`/`--version` are refused, never served over stdio. |
 
 ### Environment variables
 
