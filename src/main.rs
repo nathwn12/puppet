@@ -8,7 +8,7 @@ use std::sync::{LazyLock, Mutex};
 use serde_json::{Map, Value};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, SetLastError, FILETIME, HANDLE, HWND, LPARAM, POINT, RECT,
+    CloseHandle, GetLastError, SetLastError, FILETIME, HANDLE, HWND, LPARAM, RECT,
 };
 use windows_sys::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
@@ -1047,24 +1047,6 @@ pub(crate) fn window_elevated(hwnd: HWND) -> Option<bool> {
     process_elevated(pid)
 }
 
-fn client_rect_screen(hwnd: HWND) -> Vec<i32> {
-    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
-    unsafe {
-        let mut rc = RECT::default();
-        if GetClientRect(hwnd, &mut rc) != 0 {
-            let mut p0 = POINT { x: 0, y: 0 };
-            let mut p1 = POINT {
-                x: rc.right,
-                y: rc.bottom,
-            };
-            if ClientToScreen(hwnd, &mut p0) != 0 && ClientToScreen(hwnd, &mut p1) != 0 {
-                return vec![p0.x, p0.y, p1.x, p1.y];
-            }
-        }
-        vec![0, 0, 0, 0]
-    }
-}
-
 pub(crate) fn window_info_trimmed(hwnd: HWND) -> Option<Map<String, Value>> {
     unsafe {
         if IsWindowVisible(hwnd) == 0 {
@@ -1101,9 +1083,10 @@ pub(crate) fn window_info_trimmed(hwnd: HWND) -> Option<Map<String, Value>> {
         m.insert(
             "client_rect".to_string(),
             Value::from(
-                client_rect_screen(hwnd)
+                crate::target::client_rect_screen(hwnd as i64)
+                    .unwrap_or([0, 0, 0, 0])
                     .iter()
-                    .map(|v| Value::from(*v as i64))
+                    .map(|v| Value::from(*v))
                     .collect::<Vec<_>>(),
             ),
         );

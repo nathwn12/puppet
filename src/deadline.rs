@@ -139,7 +139,7 @@ where
     let deadline = std::time::Instant::now() + limit;
     loop {
         if let Some(t) = token.as_ref() {
-            if crate::cancel::token_cancelled(t) {
+            if t.load(Ordering::SeqCst) {
                 drop(handle);
                 return Err(cancelled_text(op));
             }
