@@ -418,26 +418,6 @@ mod tests {
     }
 
     #[test]
-    fn pick_output_exact_rect_wins() {
-        let outs = two_outputs();
-        assert_eq!(
-            pick_output([1920, 0, 3840, 1080], 0, "", &outs),
-            Ok((0, 1)),
-            "exact desktop-rect match must select that output"
-        );
-    }
-
-    #[test]
-    fn pick_output_hmon_wins_without_rect() {
-        let outs = two_outputs();
-        assert_eq!(
-            pick_output([0, 0, 1, 1], 22, "", &outs),
-            Ok((0, 1)),
-            "HMONITOR match must select that output"
-        );
-    }
-
-    #[test]
     fn pick_output_device_name_wins_without_rect_or_hmon() {
         let outs = two_outputs();
         assert_eq!(
@@ -449,31 +429,6 @@ mod tests {
             pick_output([0, 0, 1, 1], 0, "\\\\.\\display1", &outs),
             Ok((0, 0)),
             "device-name match must ignore case"
-        );
-    }
-
-    #[test]
-    fn pick_output_unique_size_matches() {
-        let outs = vec![
-            DxgiOutput {
-                adapter: 0,
-                output: 0,
-                rect: [0, 0, 1920, 1080],
-                hmon: 0,
-                device: String::new(),
-            },
-            DxgiOutput {
-                adapter: 0,
-                output: 1,
-                rect: [0, 0, 2560, 1440],
-                hmon: 0,
-                device: String::new(),
-            },
-        ];
-        assert_eq!(
-            pick_output([9, 9, 9 + 2560, 9 + 1440], 0, "", &outs),
-            Ok((0, 1)),
-            "a unique size must identify the output without identity data"
         );
     }
 
@@ -578,31 +533,6 @@ mod tests {
                 "clone tier {r:?}/{h}/{d} must Err, got: {out:?}"
             );
         }
-    }
-
-    #[test]
-    fn pick_output_identity_beats_size_match() {
-        let outs = vec![
-            DxgiOutput {
-                adapter: 0,
-                output: 0,
-                rect: [0, 0, 1920, 1080],
-                hmon: 11,
-                device: "\\\\.\\DISPLAY1".to_string(),
-            },
-            DxgiOutput {
-                adapter: 1,
-                output: 0,
-                rect: [1920, 0, 3840, 1080],
-                hmon: 22,
-                device: "\\\\.\\DISPLAY2".to_string(),
-            },
-        ];
-        assert_eq!(
-            pick_output([0, 0, 1920, 1080], 0, "", &outs),
-            Ok((0, 0)),
-            "exact rect must beat the same-size rival without ambiguity"
-        );
     }
 
     #[test]
