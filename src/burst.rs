@@ -5765,10 +5765,15 @@ mod tests {
         use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowTextW;
         let _g = crate::fixture::desktop();
         let fx = crate::fixture::Fixture::new();
+        let button_idx = crate::enum_child_windows(fx.hwnd())
+            .expect("the fixture children must enumerate")
+            .iter()
+            .position(|h| *h as i64 == fx.button() as i64)
+            .expect("the fixture button must be among the enumerated children");
         let mut entry = Map::new();
         entry.insert("win".to_string(), Value::from(fx.hwnd_i64()));
         entry.insert("hwnd".to_string(), Value::from(fx.button() as i64));
-        entry.insert("path".to_string(), Value::from("1"));
+        entry.insert("path".to_string(), Value::from(button_idx.to_string()));
         entry.insert("role".to_string(), Value::from("Button"));
         entry.insert("name".to_string(), Value::from("OK"));
         entry.insert("auto_id".to_string(), Value::from("101"));
