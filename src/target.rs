@@ -302,6 +302,10 @@ pub fn rows() -> Vec<Row> {
             }
         }
     }
+    rows_fresh()
+}
+
+fn rows_fresh() -> Vec<Row> {
     let mut out = Vec::new();
     for h in crate::enum_windows() {
         if unsafe { IsWindowVisible(h) } == 0 {
@@ -478,7 +482,11 @@ pub fn lock(spec: &TargetSpec) -> Result<TargetLock, TargetError> {
             }
             r
         }
-        None => resolve_from(spec, rows())?,
+        None => match resolve_from(spec, rows()) {
+            Ok(r) => r,
+            Err(e) if e.code == GONE => resolve_from(spec, rows_fresh())?,
+            Err(e) => return Err(e),
+        },
     };
     Ok(TargetLock {
         hwnd: row.hwnd,
