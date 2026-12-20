@@ -3,9 +3,9 @@ use crate::schemas::{TOOL_DO, TOOL_ELEMENTS, TOOL_LIST_WINDOWS, TOOL_SCREENSHOT}
 use crate::screen::{dispatch_screenshot, ShotArgs};
 use crate::shot::{compact_entry, element_model_filtered, elements_object};
 use crate::{
-    check_no_extra, coerce_int, display_monitors, err_result_text, missing_arg, opt_bool, opt_int,
-    opt_str, py_dumps, req_bool, req_int, req_str, verr_text, wrapped_text, ALL_VERSIONS,
-    LATEST_VERSION, MODERN_VERSION, SUPPORTED_VERSIONS,
+    check_no_extra, coerce_int, err_result_text, missing_arg, opt_bool, opt_int, opt_str, py_dumps,
+    req_bool, req_int, req_str, verr_text, wrapped_text, ALL_VERSIONS, LATEST_VERSION,
+    MODERN_VERSION, SUPPORTED_VERSIONS,
 };
 use serde_json::{Map, Value};
 use std::io::{BufRead, Write};
@@ -595,8 +595,9 @@ fn call_list_windows(args: &Map<String, Value>) -> String {
         return err_result_text(&verr_text("list_windows", &errs));
     }
     let mut out: Vec<Map<String, Value>> = Vec::new();
+    let mut cache: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
     for h in crate::enum_windows() {
-        if let Some(info) = crate::window_info_trimmed(h) {
+        if let Some(info) = crate::window_info_trimmed(h, &mut cache) {
             out.push(info);
         }
     }
@@ -1041,10 +1042,6 @@ fn pump<R: BufRead + Send + 'static, W: Write + Send + 'static>(
         std::thread::sleep(Duration::from_millis(20));
     }
     0
-}
-
-pub fn monitor_count() -> i64 {
-    display_monitors().len() as i64
 }
 
 #[cfg(test)]

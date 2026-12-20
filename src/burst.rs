@@ -2755,9 +2755,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                             }
                             None => {
                                 for (msg, w, l) in &ups {
-                                    if bg_post(tgt, *msg, *w, *l) {
-                                        posted += 1;
-                                    }
+                                    let _ = bg_post(tgt, *msg, *w, *l);
                                 }
                                 return Ok(Some(budget_stop(i, &typ_v, &t0, budget, "a held key")));
                             }
