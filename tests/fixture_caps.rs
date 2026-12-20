@@ -345,7 +345,7 @@ fn caps_fixture_records_posted_clicks_and_never_activates() {
 }
 
 #[test]
-fn caps_fixture_log_orders_a_burst_before_the_settle_pause() {
+fn caps_fixture_log_orders_the_settle_pause_between_burst_clicks() {
     if !live() {
         return;
     }
@@ -374,7 +374,7 @@ fn caps_fixture_log_orders_a_burst_before_the_settle_pause() {
     let total_ms = sc.get("total_ms").and_then(|v| v.as_f64()).unwrap_or(0.0);
     assert!(
         total_ms >= 200.0,
-        "settle_ms must be a trailing pause of at least 200 ms, got: {sc}"
+        "settle_ms must pause the burst for at least 200 ms in total, got: {sc}"
     );
     let log = log_text(&mut s, 22, &title);
     let downs: Vec<i64> = log
@@ -392,8 +392,8 @@ fn caps_fixture_log_orders_a_burst_before_the_settle_pause() {
         "both clicks of the burst must be logged, got: {log:?}"
     );
     assert!(
-        downs[1] - downs[0] < 100,
-        "both clicks must land before the 200 ms trailing pause, got stamps {downs:?}"
+        downs[1] - downs[0] >= 180,
+        "the 200 ms settle pause must land between the clicks, got stamps {downs:?}"
     );
 
     let before = downs.len();
