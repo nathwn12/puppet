@@ -1,73 +1,8 @@
-# puppet release: derive the version from history, build the server binary,
-# then tag and publish to npm. npm IS the release: no GitHub Release page is
-# created, amended or deleted, and no release asset is uploaded.
-#
-# Trigger: a `v*` tag push (a rerun of an existing release), or a dispatch that
-# names the commit to release. NOBODY TYPES A VERSION ANY MORE: the run derives
-# it from the commits since the last release (scripts/derive-release.mjs), so a
-# version that disagrees with the tree can no longer be typed in and discovered
-# by a human afterwards. The tag is produced by the publish job, immediately
-# before npm publish, so an untagged commit is the normal case and the tag
-# always names the version the derivation proved.
-#
-# Two jobs share one derived version and one commit:
-#   build   (windows-latest) asserts the workflow's own shape, derives the
-#           version FIRST (a refusal fails in seconds, not after a build),
-#           then builds + tests the crate. It ASSERTS, and never writes, the
-#           version in Cargo.toml / npm/package.json / npm/engine-manifest.json:
-#           a tree that disagrees with its own history is a defect to land, not
-#           a number for CI to guess. After the test it closes the
-#           `## [Unreleased]` changelog section into `## [X.Y.Z]` and uses that
-#           section as the release body, assembles the server runtime bundle,
-#           computes every hash from the REAL artifacts, and fills
-#           npm/engine-manifest.json.
-#   publish (ubuntu-latest) re-derives on the same commit as a provenance
-#           check, skips a tag older than the current release, creates the tag,
-#           then publishes npm over OIDC trusted publishing (no token;
-#           provenance is automatic). NO GitHub Release page is created,
-#           amended or deleted: the server runtime zip rides inside the npm
-#           tarball under bin/, and the launcher provisions it on first run.
-#           Versions published before the tarball carried the bundle fall back
-#           to the release URL their manifest pinned; the v* tags stay as
-#           history's version markers only.
-#
-# Verification of the PUBLISHED package (a stranger's registry install + boot) is
-# deliberately NOT here: it lives in verify-published.yml, dispatched by hand,
-# because it depends on npm's read-replica timing and must never be able to fail
-# a release that already published. npm versions are immutable, so a red there
-# could only strand the tag, never be re-run green.
-#
-# workflow_dispatch is the rehearsal lane: it derives the same version from the
-# DISPATCHED REF's history (the branch or tag the run was started on, i.e.
-# github.ref / github.sha) and runs the identical build + pre-publish cleanroom
-# gate, then skips tag creation and npm publish for as long as dry_run
-# (default true) holds. A dry run therefore proves the build and the gate
-# without touching the registry or the tag namespace.
-#
-# The dispatch's optional `commit` input is an ASSERTION, never the checkout
-# source: it is resolved to a full SHA against the fetched history and must be
-# an ancestor of the dispatched ref, or the run refuses in seconds. To release
-# a different commit, dispatch on a ref that contains it. (A short SHA handed
-# to actions/checkout as `ref:` is neither a branch nor a tag, so the run used
-# to die inside the action before any step could say why.)
-#
-# Action majors mirror the gladius release workflow (verified against the
-# GitHub Releases API on 2026-10-17 there):
-# checkout v7 (v7.0.1), setup-node v7 (v7.1.0), upload-artifact v7 (v7.0.2),
-# download-artifact v8 (v8.0.2). No release-page action remains in this lane.
-# The toolchain is pinned to the MSRV floor (1.87: rust-toolchain.toml and
-# Cargo.toml rust-version agree, and jpeg-encoder 0.7.1 in Cargo.lock is the
-# crate that sets that floor - it declares rust-version 1.87), not to the
-# action's floating tag.
 name: release
 on:
   push:
     tags:
       - 'v*'
-  # Rehearsal lane, and the normal lane for a release that does not exist yet.
-  # There is deliberately no `version` input: the version is a FUNCTION OF THE
-  # HISTORY at the dispatched ref, and typing one would re-open the drift this
-  # workflow exists to close.
   workflow_dispatch:
     inputs:
       commit:
@@ -80,40 +15,28 @@ on:
         required: false
         type: boolean
         default: true
+      skip_ci_gate:
+        description: 'Skip the successful-CI check-run gate for this SHA'
+        required: false
+        type: boolean
+        default: false
 concurrency:
   group: release-${{ github.repository }}
   cancel-in-progress: false
 jobs:
-  build:
-    name: derive + build server + manifest
+  release:
+    name: build + tag + npm publish
     runs-on: windows-2022
+    timeout-minutes: 60
     permissions:
-      contents: read
-    # The one version this run is about. publish reads it, and everything
-    # downstream of the derive step reads RELEASE_TAG from $GITHUB_ENV.
-    outputs:
-      version: ${{ steps.derive.outputs.version }}
+      contents: write
+      id-token: write
     steps:
-      # fetch-depth: 0 and the tags are the derivation's input: without them
-      # `git log base..HEAD` sees one commit and no base tag at all.
-      # No `ref:`: the checkout source is the ref this run was dispatched on
-      # (github.ref / github.sha), or the tag a push released. The typed
-      # `commit` input never selects the tree — see the assertion below.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          persist-credentials: false
-      # The lane's own shape is a gate before anything expensive: a workflow
-      # edited into a vanillaless order (derive after the asserts, a version
-      # writer, a tag in build) fails here in milliseconds. Runs the same
-      # script a human runs locally.
       - name: assert the workflow's release invariants
         run: node scripts/check-release-workflow.mjs
-      # The optional `commit` input asserts which commit the dispatch is about;
-      # it never picks the checkout. Resolved to a full SHA first, then proven
-      # to be an ancestor of what the dispatched ref points at, so a typo, an
-      # ambiguous short SHA or a commit on another branch is refused here in
-      # seconds instead of releasing a different tree than the caller meant.
       - name: assert the commit input is on the dispatched ref
         if: github.event_name == 'workflow_dispatch' && inputs.commit != ''
         shell: bash
@@ -132,10 +55,6 @@ jobs:
             exit 1
           fi
           echo "commit input $want is on $GITHUB_REF ($head_sha)"
-      # First, before any build, any assert and any provisioning: a refusal
-      # (no release-worthy commit, a non-conventional subject, an empty
-      # changelog, a manifest that is not the derived version) must cost
-      # seconds.
       - name: derive release version
         id: derive
         shell: bash
@@ -151,9 +70,6 @@ jobs:
             fs.appendFileSync(process.env.GITHUB_ENV, 'RELEASE_TAG=v' + d.version + '\n');
             console.log('derived ' + d.version + ' (' + d.level + ') from ' + d.base);
           " "$RUNNER_TEMP/derive.json"
-      # The tag, when the run was started by one, must name the derived
-      # version. Every version comparison below uses ${{ steps.derive.outputs.version }};
-      # none of them is derived from the tag.
       - name: assert the ref names the derived version
         shell: pwsh
         env:
@@ -167,18 +83,25 @@ jobs:
           }
           if ($env:RELEASE_TAG -ne "v$ver") { throw "RELEASE_TAG '$env:RELEASE_TAG' is not v$ver" }
           Write-Host "version $ver (ref $env:GITHUB_REF_NAME)"
+      - name: assert a successful CI run exists for this commit
+        if: inputs.skip_ci_gate != true && (github.event_name != 'workflow_dispatch' || inputs.dry_run == false)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          ok="$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?per_page=100" --jq '[.check_runs[] | select(.name == "build" and .status == "completed" and .conclusion == "success")] | length')"
+          if [ "$ok" -lt 1 ]; then
+            echo "::error::no successful CI 'build' check-run for $sha; refusing to publish (re-dispatch with skip_ci_gate to override)"
+            exit 1
+          fi
+          echo "CI build check-run green for $sha"
       - uses: dtolnay/rust-toolchain@4b54d2ecfeb0fc349341b7929a580d09d9e2479b # 1.87.0
       - name: build
         run: cargo build --release --locked
       - name: test
         run: cargo test --release --locked -- --skip live_
-      # The changelog heading is produced by the run, AFTER the gate and before
-      # any tag exists: a red build never closes a section. Idempotent, so a
-      # rerun over an already-closed section changes nothing. The closed
-      # section is written to dist/release-notes.md as this run's audit trail
-      # (npm is the release; no page consumes it), which is why it is written
-      # to dist/ rather than committed: the tag names a commit whose history
-      # is the proof, and a release run is not a writer of repo content.
       - name: close the changelog section
         shell: bash
         run: node scripts/derive-release.mjs --changelog --notes-out dist/release-notes.md
@@ -188,20 +111,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $tag = $env:RELEASE_TAG
           New-Item -ItemType Directory -Path dist -Force | Out-Null
-          # Runtime bundle: the server plus the licence, readme and
-          # third-party notices (README.md links to THIRD-PARTY-NOTICES.md,
-          # so the link must resolve inside the extracted bundle). The
-          # launcher provisions this bundle from the npm tarball on first
-          # run (see npm/bin/puppet-mcp.js); the tarball IS the release.
-          # Versions published before the tarball carried a bundle still
-          # fall back to the release URL their manifest pinned.
           $stage = "dist\puppet-$tag-windows-x86_64"
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
           $bundleFiles = @('puppet.exe', 'LICENSE', 'README.md', 'THIRD-PARTY-NOTICES.md')
           Copy-Item target\release\puppet.exe, LICENSE, README.md, THIRD-PARTY-NOTICES.md -Destination $stage
-          # Assert the stage rather than trust the copy: a bundle missing a
-          # licence or a notice is the class of defect this list exists to
-          # prevent, and it would otherwise ship silently.
           foreach ($f in $bundleFiles) {
             if (-not (Test-Path -LiteralPath (Join-Path $stage $f))) { throw "runtime bundle is missing $f" }
           }
@@ -210,10 +123,6 @@ jobs:
           $zipHash = (Get-FileHash -Algorithm SHA256 -Path "$stage.zip").Hash.ToLowerInvariant()
           "$zipHash  $(Split-Path $stage -Leaf).zip" | Out-File "$stage.zip.sha256" -Encoding ascii
           Write-Host "runtime: $zipHash"
-      # The version asserts read $ver from the derivation, never from the tag or
-      # an input, and they only COMPARE: a mismatch is a defect in the commit
-      # this run is releasing, not a value to repair here. Only the hashes are
-      # computed and written, from the artifacts this run just built.
       - name: assert versions + fill manifest from real artifacts
         shell: pwsh
         env:
@@ -224,18 +133,11 @@ jobs:
           $ver = $env:DERIVED_VERSION
           if ($tag -ne "v$ver") { throw "RELEASE_TAG '$tag' is not v$ver" }
           function Get-Sha([string]$p) { return (Get-FileHash -Algorithm SHA256 -Path $p).Hash.ToLowerInvariant() }
-          # One version everywhere: derivation == crate == npm package ==
-          # manifest serverVersion. These are ASSERTS: nothing here writes a
-          # version.
           $cargo = Get-Content Cargo.toml -Raw
           if ($cargo -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw 'cannot read crate version from Cargo.toml' }
           if ($Matches[1] -ne $ver) { throw "crate version $($Matches[1]) != derived version $ver" }
           $pkg = Get-Content npm/package.json -Raw | ConvertFrom-Json
           if ($pkg.version -ne $ver) { throw "npm package version $($pkg.version) != derived version $ver" }
-          # Sole scripts-field exception: the global-install-refusal
-          # preinstall/postinstall guards (no install-time download; they
-          # only refuse `npm i -g`). Anything beyond those two guards
-          # still fails closed.
           if ($null -ne $pkg.scripts) {
             $names = @($pkg.scripts.PSObject.Properties.Name | Sort-Object)
             if (($names -join ',') -ne 'postinstall,preinstall' -or $pkg.scripts.preinstall -notmatch 'npm_config_global' -or $pkg.scripts.postinstall -notmatch 'npm_config_global') {
@@ -245,14 +147,8 @@ jobs:
           $man = Get-Content npm/engine-manifest.json -Raw | ConvertFrom-Json
           if ($man.serverVersion -ne $ver) { throw "manifest serverVersion $($man.serverVersion) != derived version $ver" }
           if ($man.package -ne 'puppet-mcp') { throw "manifest package $($man.package) != puppet-mcp" }
-          # Fill the release-computed hashes from the real artifacts.
           $bundle = "puppet-$tag-windows-x86_64.zip"
           $server = Get-Item -LiteralPath target\release\puppet.exe
-          # npm IS the release: the built zip is copied into npm-stage/bin
-          # below, so first run provisions from the tarball, not a page.
-          # runtime.source stays the committed v<version> URL: it is only a
-          # fallback for versions published before the tarball carried the
-          # bundle, and it is never written by this lane.
           $man.runtime.archive.name = $bundle
           $man.runtime.archive.sha256 = Get-Sha "dist\$bundle"
           $man.runtime.archive.size = (Get-Item -LiteralPath "dist\$bundle").Length
@@ -262,9 +158,6 @@ jobs:
           $man | ConvertTo-Json -Depth 8 | Out-File npm/engine-manifest.json -Encoding utf8
           Copy-Item npm/engine-manifest.json dist/engine-manifest.json
           Write-Host "manifest filled for $tag (serverVersion $ver, asserted not written)"
-      # The npm-package artifact is populated HERE, after the fill above,
-      # from the filled bytes — never from a stale or pre-fill copy. The
-      # built runtime zip is copied into bin/ so the tarball IS the release.
       - name: stage npm package from the filled manifest
         shell: pwsh
         run: |
@@ -272,10 +165,6 @@ jobs:
           if ((Get-Content npm/engine-manifest.json -Raw) -match 'RELEASE_WORKFLOW_FILLS_THIS') { throw 'refusing to stage npm package with placeholder hashes' }
           New-Item -ItemType Directory -Path npm-stage -Force | Out-Null
           Copy-Item npm/bin npm-stage/bin -Recurse -Force
-          # npm/README.md links THIRD-PARTY-NOTICES.md and embeds
-          # signature-glyph.svg, so both ride the tarball: a published README
-          # that references a file the tarball does not contain is the exact
-          # defect this stage list exists to prevent.
           $bundle = "puppet-$env:RELEASE_TAG-windows-x86_64.zip"
           if (-not (Test-Path -LiteralPath "dist\$bundle")) { throw "built runtime bundle missing: dist\$bundle" }
           Copy-Item -LiteralPath "dist\$bundle" -Destination "npm-stage\bin\$bundle" -Force
@@ -284,9 +173,6 @@ jobs:
           foreach ($f in $stageFiles) {
             if (-not (Test-Path -LiteralPath (Join-Path npm-stage $f))) { throw "npm package stage is missing $f" }
           }
-          # Assert the other direction too: every local path the staged README
-          # references must exist in the stage, so a new image or link cannot
-          # ship dead. Absolute URLs and anchors are not local paths.
           $readme = Get-Content -LiteralPath npm-stage/README.md -Raw
           foreach ($m in [regex]::Matches($readme, '(?:src|href)="([^"]+)"|\]\(([^)\s]+)\)')) {
             $rel = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
@@ -300,25 +186,11 @@ jobs:
           $d = (Get-FileHash -Algorithm SHA256 -LiteralPath "npm-stage\bin\$bundle").Hash.ToLowerInvariant()
           if ($c -ne $d) { throw 'staged runtime bundle differs from the built archive' }
           Write-Host "npm package staged with $($stageFiles.Count) files, manifest $a, runtime $c"
-      # Pre-publish clean room: install the staged package like a stranger
-      # (scrubbed profile, empty caches) and prove the engine provisions and
-      # the server boots. Same build job, blocking: any FAIL fails the build,
-      # so publish (needs: build) can never run on a red gate.
-      # No --bundle here on purpose: the built zip rides inside the staged
-      # tarball bin/ directory, so this install is byte-for-byte the shape
-      # a stranger gets from npm, with no GitHub Release in existence yet.
-      # The launcher still verifies the bundled zip size and sha256 against
-      # the filled manifest, so a wrong archive fails the gate exactly like
-      # a bad download would — the check keeps its teeth.
       - name: cleanroom check (tarball install + boot)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = $env:RELEASE_TAG
-          # Re-entrancy control first: build the scrubbed world twice and
-          # assert it is complete and independent both times. Cheap (~30 ms),
-          # and it goes red before any install if the scratch lifecycle
-          # regresses. The public-registry retry loop is untouched by this.
           node scripts/cleanroom-check.mjs --self-check
           $pack = Join-Path $env:RUNNER_TEMP 'cleanroom-packed'
           New-Item -ItemType Directory -Path $pack -Force | Out-Null
@@ -328,103 +200,109 @@ jobs:
           $bundle = "dist\puppet-$tag-windows-x86_64.zip"
           if (-not (Test-Path -LiteralPath $bundle)) { throw "built archive missing: $bundle" }
           node scripts/cleanroom-check.mjs --tarball "$tgz"
-      # Payload-vs-schema conformance on the binary THIS job built: one
-      # tools/call per listed tool (diff on two identical PNGs, so the
-      # bbox:null shape that once violated its own schema is proven here),
-      # each structuredContent validated against its own declared
-      # outputSchema. Same build job, blocking: any FAIL fails the build,
-      # so publish (needs: build) can never run on a red gate.
       - name: payload conformance (built artifact)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           node scripts/conformance-check.mjs --exe target\release\puppet.exe
-      # Artifacts hand files to the publish job only; retention-days: 1 keeps
-      # them out of the plan allowance (no public-repo exemption).
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: dist
-          path: |
-            dist/*.zip
-            dist/*.zip.sha256
-            dist/engine-manifest.json
-            dist/release-notes.md
-          if-no-files-found: error
-          retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-package
-          # Staged AFTER the manifest fill above, so the published bytes
-          # are the filled manifest — never a pre-fill or stale copy.
           path: npm-stage/
           if-no-files-found: error
           retention-days: 1
-  publish:
-    name: tag + npm publish
-    needs: [build]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-      id-token: write
-    # The version came from the build job's derivation; the tag is built from
-    # it here, never read from the environment's ref.
-    env:
-      RELEASE_TAG: v${{ needs.build.outputs.version }}
-      # No product tag / release page: npm is the release. The v* tags
-      # below are history version markers and are never moved or deleted.
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # zizmor: ignore[artipacked] -- v7.0.1; this job uploads no artifacts and the release tag push needs checkout credentials
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          # Same commit as the build job, from the same ref: the dispatch's
-          # ref (or the pushed tag), never the typed input.
-          fetch-depth: 0
-      # Provenance check, not a second source of truth: the same commit must
-      # derive the same version, or the artifacts were built for a different
-      # tree than the one about to be tagged.
-      - name: re-derive on the release commit
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+      - name: assert toolchain + versions
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/derive-release.mjs --json > "$RUNNER_TEMP/publish-derive.json"
-          got="$(node -p "JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')).version" "$RUNNER_TEMP/publish-derive.json")"
-          if [ "$got" != "${RELEASE_TAG#v}" ]; then
-            echo "::error::history at this commit implies $got, the build produced ${RELEASE_TAG#v}"
-            exit 1
-          fi
-          echo "derivation agrees on this commit: $got"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: dist
-          path: dist
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: npm-package
-          path: npm-pkg
-      # Runs AFTER the derivation (RELEASE_TAG is now derived, not typed), so a
-      # stale rerun costs nothing and a fresh version is never skipped.
+          node --version
+          npm --version
+          node -e "const v=process.versions.node.split('.').map(Number); if (!(v[0]>22||(v[0]===22&&v[1]>=14))) { console.error('need node >= 22.14.0'); process.exit(1) }"
+          node -e "const v=require('child_process').execSync('npm --version').toString().trim().split('.').map(Number); if (!(v[0]>11||(v[0]===11&&(v[1]>5||(v[1]===5&&v[2]>=1))))) { console.error('need npm >= 11.5.1'); process.exit(1) }"
+          test "$(node -p "require('./npm-stage/package.json').version")" = "${RELEASE_TAG#v}" || { echo "npm package version != derived version"; exit 1; }
+          node -e "for (const f of ['./npm-stage/package.json','./npm-stage/engine-manifest.json','./npm-stage/bin/puppet-mcp.js']) require('fs').accessSync(f); const p=require('./npm-stage/package.json'); if (p.scripts!==undefined && (Object.keys(p.scripts).sort().join(',')!=='postinstall,preinstall' || !/npm_config_global/.test(p.scripts.preinstall) || !/npm_config_global/.test(p.scripts.postinstall))) { console.error('scripts field holds more than the preinstall/postinstall global-refusal guards'); process.exit(1) }; const m=require('./npm-stage/engine-manifest.json'); if (m.package!=='puppet-mcp') { console.error('manifest names the wrong package'); process.exit(1) }; if (m.serverVersion!==p.version) { console.error('serverVersion != package version'); process.exit(1) }; for (const s of [m.runtime.archive.sha256, m.runtime.server.sha256]) if (!/^[0-9a-f]{64}$/.test(s)) { console.error('manifest still has placeholder hashes'); process.exit(1) }; console.log('npm package OK: only guard scripts, serverVersion matches, all release hashes filled')"
+      - name: assert packaged manifest matches built assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/packed"
+          info="$(npm pack --json --pack-destination "$RUNNER_TEMP/packed" ./npm-stage)"
+          tgz="$RUNNER_TEMP/packed/$(node -p "JSON.parse(process.argv[1])[0].filename" "$info")"
+          tar -xzf "$tgz" -O package/engine-manifest.json > "$RUNNER_TEMP/packed/manifest.json"
+          node -e "
+            const fs = require('fs');
+            const packed = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
+            const built = JSON.parse(fs.readFileSync('dist/engine-manifest.json', 'utf8'));
+            for (const f of ['runtime.archive.sha256', 'runtime.server.sha256']) {
+              const get = (o) => f.split('.').reduce((x, k) => (x == null ? x : x[k]), o);
+              if (get(packed) !== get(built)) {
+                console.error('::error::packaged manifest does not match the built assets (' + f + ': tarball ' + get(packed) + ' != release ' + get(built) + ')');
+                process.exit(1);
+              }
+            }
+            console.log('packaged manifest matches built assets: ' + built.runtime.archive.sha256.slice(0, 12) + '… / ' + built.runtime.server.sha256.slice(0, 12) + '…');
+          " "$RUNNER_TEMP/packed/manifest.json"
+      - name: assert runtime bundle rides in the npm tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="$(node -p "require('./npm-stage/engine-manifest.json').runtime.archive.name")"
+          zip="./npm-stage/bin/$name"
+          test -f "$zip" || { echo "::error::npm tarball has no bundled runtime at $zip"; exit 1; }
+          node -e "
+            const fs = require('fs'), crypto = require('crypto');
+            const m = require('./npm-stage/engine-manifest.json');
+            const p = './npm-stage/bin/' + m.runtime.archive.name;
+            const b = fs.readFileSync(p);
+            const sha = crypto.createHash('sha256').update(b).digest('hex');
+            if (b.length !== m.runtime.archive.size || sha !== m.runtime.archive.sha256.toLowerCase()) {
+              console.error('::error::bundled runtime ' + p + ' size ' + b.length + '/' + m.runtime.archive.size + ' sha ' + sha + '/' + m.runtime.archive.sha256);
+              process.exit(1);
+            }
+            console.log('runtime bundle OK: ' + p + ' ' + b.length + ' bytes sha256 ' + sha.slice(0, 12) + '…');
+          "
       - name: check stale tag
         id: release_mode
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          current_release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name' | sort -V | tail -n1)
-          if [ -n "$current_release" ]; then
-            latest=$(printf '%s\n%s\n' "$current_release" "$RELEASE_TAG" | sort -V | tail -n1)
+          latest_tag="$(git tag --list 'v*' | sort -V | tail -n1)"
+          if [ -n "$latest_tag" ]; then
+            latest="$(printf '%s\n%s\n' "$latest_tag" "$RELEASE_TAG" | sort -V | tail -n1)"
             if [ "$latest" != "$RELEASE_TAG" ]; then
               echo "current=false" >> "$GITHUB_OUTPUT"
-              echo "::warning::$RELEASE_TAG is older than the current release $current_release; skipping"
+              echo "::warning::$RELEASE_TAG is older than the latest tag $latest_tag; skipping"
               exit 0
             fi
           fi
           echo "current=true" >> "$GITHUB_OUTPUT"
-      # The tag is produced HERE, after the build gate, after the cleanroom
-      # gate and after the stale check: the only way a `v*` tag can exist for
-      # this commit is that everything above was green. A push made with
-      # GITHUB_TOKEN does not start another workflow run, so this cannot loop;
-      # on a rerun of an existing tag the tag is already at HEAD and is left
-      # alone.
+      - name: check registry publication state
+        id: registry_check
+        if: steps.release_mode.outputs.current == 'true' && (github.event_name != 'workflow_dispatch' || inputs.dry_run == false)
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg="$(node -p "require('./npm-stage/package.json').name")"
+          version="${RELEASE_TAG#v}"
+          target_sha="$(git rev-parse HEAD)"
+          echo "target_sha=$target_sha" >> "$GITHUB_OUTPUT"
+          git_head="$(npm view "$pkg@$version" gitHead 2>/dev/null || true)"
+          if [ -n "$git_head" ]; then
+            if [ "$git_head" = "$target_sha" ]; then
+              echo "skip_publish=true" >> "$GITHUB_OUTPUT"
+              echo "$pkg@$version already published from $target_sha; skipping publish"
+              exit 0
+            fi
+            echo "::error::$pkg@$version already published from $git_head, not $target_sha; refusing to republish a different commit under the same version"
+            exit 1
+          fi
+          echo "skip_publish=false" >> "$GITHUB_OUTPUT"
+          echo "$pkg@$version not yet published; publish will run"
       - name: create the release tag
         if: steps.release_mode.outputs.current == 'true' && (github.event_name != 'workflow_dispatch' || inputs.dry_run == false)
         shell: bash
@@ -445,106 +323,46 @@ jobs:
           git tag -a "$RELEASE_TAG" -m "$RELEASE_TAG" "$sha"
           git push origin "refs/tags/$RELEASE_TAG"
           echo "tagged $sha as $RELEASE_TAG"
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          registry-url: 'https://registry.npmjs.org'
-          # No npm cache in the publishing job: a cache written here would be
-          # reused by later releases and could carry a poisoned tarball.
-          package-manager-cache: false
-      # Trusted publishing needs npm >= 11.5.1 and Node >= 22.14.0.
-      # Provenance is automatic over OIDC: no --provenance flag, no token.
-      - name: assert toolchain + versions
-        shell: bash
-        run: |
-          set -euo pipefail
-          node --version
-          npm --version
-          node -e "const v=process.versions.node.split('.').map(Number); if (!(v[0]>22||(v[0]===22&&v[1]>=14))) { console.error('need node >= 22.14.0'); process.exit(1) }"
-          node -e "const v=require('child_process').execSync('npm --version').toString().trim().split('.').map(Number); if (!(v[0]>11||(v[0]===11&&(v[1]>5||(v[1]===5&&v[2]>=1))))) { console.error('need npm >= 11.5.1'); process.exit(1) }"
-          test "$(node -p "require('./npm-pkg/package.json').version")" = "${RELEASE_TAG#v}" || { echo "npm package version != derived version"; exit 1; }
-          node -e "for (const f of ['./npm-pkg/package.json','./npm-pkg/engine-manifest.json','./npm-pkg/bin/puppet-mcp.js']) require('fs').accessSync(f); const p=require('./npm-pkg/package.json'); if (p.scripts!==undefined && (Object.keys(p.scripts).sort().join(',')!=='postinstall,preinstall' || !/npm_config_global/.test(p.scripts.preinstall) || !/npm_config_global/.test(p.scripts.postinstall))) { console.error('scripts field holds more than the preinstall/postinstall global-refusal guards'); process.exit(1) }; const m=require('./npm-pkg/engine-manifest.json'); if (m.package!=='puppet-mcp') { console.error('manifest names the wrong package'); process.exit(1) }; if (m.serverVersion!==p.version) { console.error('serverVersion != package version'); process.exit(1) }; for (const s of [m.runtime.archive.sha256, m.runtime.server.sha256]) if (!/^[0-9a-f]{64}$/.test(s)) { console.error('manifest still has placeholder hashes'); process.exit(1) }; console.log('npm package OK: only guard scripts, serverVersion matches, all release hashes filled')"
-      - name: assert packaged manifest matches built assets
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Prove what will actually be published: pack the staged
-          # directory, read engine-manifest.json from the TARBALL (not the
-          # working tree), and require its hashes to equal the release
-          # manifest produced by this same run (dist/engine-manifest.json).
-          mkdir -p "$RUNNER_TEMP/packed"
-          info="$(npm pack --json --pack-destination "$RUNNER_TEMP/packed" ./npm-pkg)"
-          tgz="$RUNNER_TEMP/packed/$(node -p "JSON.parse(process.argv[1])[0].filename" "$info")"
-          tar -xzf "$tgz" -O package/engine-manifest.json > "$RUNNER_TEMP/packed/manifest.json"
-          node -e "
-            const fs = require('fs');
-            const packed = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
-            const built = JSON.parse(fs.readFileSync('dist/engine-manifest.json', 'utf8'));
-            for (const f of ['runtime.archive.sha256', 'runtime.server.sha256']) {
-              const get = (o) => f.split('.').reduce((x, k) => (x == null ? x : x[k]), o);
-              if (get(packed) !== get(built)) {
-                console.error('::error::packaged manifest does not match the built assets (' + f + ': tarball ' + get(packed) + ' != release ' + get(built) + ')');
-                process.exit(1);
-              }
-            }
-            console.log('packaged manifest matches built assets: ' + built.runtime.archive.sha256.slice(0, 12) + '… / ' + built.runtime.server.sha256.slice(0, 12) + '…');
-          " "$RUNNER_TEMP/packed/manifest.json"
-      # npm IS the release: prove that the exact runtime archive built by
-      # this run rides inside the tarball a stranger will install, before
-      # any bytes reach the registry.
-      - name: assert runtime bundle rides in the npm tarball
-        shell: bash
-        run: |
-          set -euo pipefail
-          name="$(node -p "require('./npm-pkg/engine-manifest.json').runtime.archive.name")"
-          zip="./npm-pkg/bin/$name"
-          test -f "$zip" || { echo "::error::npm tarball has no bundled runtime at $zip"; exit 1; }
-          node -e "
-            const fs = require('fs'), crypto = require('crypto');
-            const m = require('./npm-pkg/engine-manifest.json');
-            const p = './npm-pkg/bin/' + m.runtime.archive.name;
-            const b = fs.readFileSync(p);
-            const sha = crypto.createHash('sha256').update(b).digest('hex');
-            if (b.length !== m.runtime.archive.size || sha !== m.runtime.archive.sha256.toLowerCase()) {
-              console.error('::error::bundled runtime ' + p + ' size ' + b.length + '/' + m.runtime.archive.size + ' sha ' + sha + '/' + m.runtime.archive.sha256);
-              process.exit(1);
-            }
-            console.log('runtime bundle OK: ' + p + ' ' + b.length + ' bytes sha256 ' + sha.slice(0, 12) + '…');
-          "
-      # Irreversible step 2/2: npm publish. Same guard: rehearsal dispatch only.
       - name: publish to npm (OIDC trusted publishing)
         id: publish_npm
-        if: steps.release_mode.outputs.current == 'true' && (github.event_name != 'workflow_dispatch' || inputs.dry_run == false)
+        if: steps.release_mode.outputs.current == 'true' && steps.registry_check.outputs.skip_publish != 'true' && (github.event_name != 'workflow_dispatch' || inputs.dry_run == false)
+        shell: bash
         run: |
           set -euo pipefail
-          pkg=$(node -p "require('./npm-pkg/package.json').name")
+          pkg="$(node -p "require('./npm-stage/package.json').name")"
           version="${RELEASE_TAG#v}"
-          if grep -q "RELEASE_WORKFLOW_FILLS_THIS" ./npm-pkg/engine-manifest.json; then
+          if grep -q "RELEASE_WORKFLOW_FILLS_THIS" ./npm-stage/engine-manifest.json; then
             echo "::error::engine-manifest.json still contains placeholder RELEASE_WORKFLOW_FILLS_THIS"
             exit 1
           fi
-          man_ver=$(node -p "require('./npm-pkg/engine-manifest.json').serverVersion")
+          man_ver="$(node -p "require('./npm-stage/engine-manifest.json').serverVersion")"
           if [ "$man_ver" != "$version" ]; then
             echo "::error::manifest serverVersion $man_ver != derived version $version"
             exit 1
           fi
-          node -e "const m=require('./npm-pkg/engine-manifest.json'); const tag=process.env.RELEASE_TAG; const arc=(m.runtime&&m.runtime.archive&&m.runtime.archive.name)||''; if(!arc.includes(tag)){ console.error('::error::manifest archive must name '+tag+': '+arc); process.exit(1); } console.log('manifest OK: serverVersion '+m.serverVersion+', archive '+arc+' (bundled in the tarball, no release page)')"
-
-          if npm view "$pkg@$version" version >/dev/null 2>&1; then
-            published="$(npm view "$pkg@$version" version)"
-            tarball="$(npm view "$pkg@$version" dist.tarball)"
-            echo "$pkg@$version already published (registry reports $published): $tarball; skipping npm publish"
-            exit 0
-          fi
-          npm publish ./npm-pkg
-          published_ok=0
-          for _ in $(seq 1 4); do
-            if npm view "$pkg@$version" version >/dev/null 2>&1; then published_ok=1; break; fi
-            sleep 10
+          node -e "const m=require('./npm-stage/engine-manifest.json'); const tag=process.env.RELEASE_TAG; const arc=(m.runtime&&m.runtime.archive&&m.runtime.archive.name)||''; if(!arc.includes(tag)){ console.error('::error::manifest archive must name '+tag+': '+arc); process.exit(1); } console.log('manifest OK: serverVersion '+m.serverVersion+', archive '+arc+' (bundled in the tarball, no release page)')"
+          npm publish ./npm-stage --access public
+      - name: verify published gitHead
+        if: steps.release_mode.outputs.current == 'true' && steps.registry_check.outputs.skip_publish != 'true' && (github.event_name != 'workflow_dispatch' || inputs.dry_run == false)
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg="$(node -p "require('./npm-stage/package.json').name")"
+          version="${RELEASE_TAG#v}"
+          target_sha="$(git rev-parse HEAD)"
+          for i in $(seq 1 72); do
+            got="$(npm view "$pkg@$version" gitHead 2>/dev/null || true)"
+            if [ "$got" = "$target_sha" ]; then
+              echo "verified: $pkg@$version gitHead is $target_sha (attempt $i/72)"
+              exit 0
+            fi
+            if [ -n "$got" ]; then
+              echo "::error::$pkg@$version gitHead is $got, not $target_sha; published commit conflicts with this release"
+              exit 1
+            fi
+            if [ "$i" -lt 72 ]; then sleep 5; fi
           done
-          if [ "$published_ok" -eq 1 ]; then
-            echo "verified: $pkg@$version is resolvable"
-            npm view "$pkg@$version" dist.tarball dist.integrity
-          else
-            echo "::warning::$pkg@$version uploaded but still in npm validation after 40 seconds; treating as published"
-          fi
+          echo "::error::$pkg@$version still does not serve gitHead $target_sha after 72 attempts; registry read path has not caught up"
+          exit 1
+
+

@@ -49,15 +49,13 @@ function steps(job) {
   return out;
 }
 
-const build = jobText("build");
-const publish = jobText("publish");
-const buildSteps = steps(build);
-const publishSteps = steps(publish);
+const release = jobText("release");
+const releaseSteps = steps(release);
 const names = (list) => list.map((s) => s.name ?? s.uses ?? "(unnamed)");
 const indexOf = (list, re) => list.findIndex((s) => (s.name !== null && re.test(s.name)) || (s.uses !== null && re.test(s.uses)));
 const at = (list, re) => {
   const i = indexOf(list, re);
-  if (i < 0) throw new Error(`build/publish step matching ${re} not found; found: ${names(list).join(" | ")}`);
+  if (i < 0) throw new Error(`release step matching ${re} not found; found: ${names(list).join(" | ")}`);
   return i;
 };
 
@@ -84,8 +82,8 @@ check("dispatch-inputs", () => {
     if (m) got.push(m[1]);
   }
   const sorted = [...got].sort().join(",");
-  need(sorted === "commit,dry_run", `dispatch inputs are ${sorted || "(none)"}; expected commit,dry_run (a typed version is the drift this lane removed)`);
-  return "commit + dry_run only, no version input";
+  need(sorted === "commit,dry_run,skip_ci_gate", `dispatch inputs are ${sorted || "(none)"}; expected commit,dry_run,skip_ci_gate (a typed version is the drift this lane removed)`);
+  return "commit + dry_run + skip_ci_gate only, no version input";
 });
 
 check("trigger-push-tags", () => {
@@ -101,35 +99,35 @@ check("concurrency", () => {
 });
 
 check("checkout-full-history-no-ref", () => {
-  for (const [label, list] of [["build", buildSteps], ["publish", publishSteps]]) {
-    const i = at(list, /^actions\/checkout/);
-    const raw = list[i].raw;
-    need(/fetch-depth: 0/.test(raw), `${label} checkout lacks fetch-depth: 0 (the derivation needs tags and history)`);
-    need(!/^\s+ref:/m.test(raw), `${label} checkout sets ref: (the dispatched ref must be the source)`);
-  }
-  return "both checkouts: fetch-depth 0, no ref:";
+  const i = at(releaseSteps, /^actions\/checkout/);
+  const raw = releaseSteps[i].raw;
+  need(/fetch-depth: 0/.test(raw), "checkout lacks fetch-depth: 0 (the derivation needs tags and history)");
+  need(!/^\s+ref:/m.test(raw), "checkout sets ref: (the dispatched ref must be the source)");
+  return "checkout: fetch-depth 0, no ref:";
 });
 
-check("build-derive-first", () => {
-  const derive = at(buildSteps, /^derive release version$/);
-  const refAssert = at(buildSteps, /^assert the ref names the derived version$/);
-  const versionAssert = at(buildSteps, /^assert versions/);
-  const commitAssert = at(buildSteps, /^assert the commit input/);
+check("derive-first", () => {
+  const derive = at(releaseSteps, /^derive release version$/);
+  const refAssert = at(releaseSteps, /^assert the ref names the derived version$/);
+  const versionAssert = at(releaseSteps, /^assert versions/);
+  const commitAssert = at(releaseSteps, /^assert the commit input/);
+  const gate = at(releaseSteps, /^assert a successful CI run exists/);
+  const buildStep = at(releaseSteps, /^build$/);
   need(derive < refAssert, `derive (#${derive}) must precede the ref assert (#${refAssert})`);
   need(derive < versionAssert, `derive (#${derive}) must precede the version assert (#${versionAssert})`);
   need(commitAssert < derive, `the commit-input assertion (#${commitAssert}) must precede the derive (#${derive})`);
-  return `commit-input #${commitAssert} < derive #${derive} < ref #${refAssert} < versions #${versionAssert}`;
+  need(derive < gate && gate < buildStep, `CI gate (#${gate}) must sit after derive (#${derive}) and before build (#${buildStep})`);
+  return `commit-input #${commitAssert} < derive #${derive} < gate #${gate} < build #${buildStep} < versions #${versionAssert}`;
 });
 
-check("publish-rederives", () => {
-  const redrive = at(publishSteps, /^re-derive on the release commit$/);
-  const tag = at(publishSteps, /^create the release tag$/);
-  need(redrive < tag, `publish must re-derive (#${redrive}) before creating the tag (#${tag})`);
-  return `re-derive #${redrive} < tag #${tag}`;
+check("single-derive", () => {
+  need(indexOf(releaseSteps, /^re-derive/) < 0, "a re-derive step exists; the single job derives once on its own checkout");
+  need(releaseSteps.filter((s) => s.name === "derive release version").length === 1, "derive release version must appear exactly once");
+  return "one derivation on the release commit";
 });
 
 check("no-version-writer", () => {
-  const all = [...buildSteps, ...publishSteps];
+  const all = [...releaseSteps];
   need(indexOf(all, /^apply the derived version$/) < 0, "an 'apply the derived version' step exists; this lane asserts, never writes");
   for (const s of all) {
     need(!/derive-release\.mjs\s*$/m.test(s.raw), `step '${s.name}' runs derive-release.mjs with no mode: that is the writer path, and this lane has none`);
@@ -138,8 +136,8 @@ check("no-version-writer", () => {
 });
 
 check("manifest-asserts-present", () => {
-  const versions = at(buildSteps, /^assert versions/);
-  const raw = buildSteps[versions].raw;
+  const versions = at(releaseSteps, /^assert versions/);
+  const raw = releaseSteps[versions].raw;
   for (const f of ["Cargo.toml", "npm/package.json", "npm/engine-manifest.json"]) {
     need(raw.includes(f), `the version assert does not check ${f}`);
   }
@@ -149,57 +147,99 @@ check("manifest-asserts-present", () => {
 });
 
 check("changelog-after-test", () => {
-  const test = at(buildSteps, /^test$/);
-  const close = at(buildSteps, /^close the changelog section$/);
+  const test = at(releaseSteps, /^test$/);
+  const close = at(releaseSteps, /^close the changelog section$/);
   need(test < close, `the changelog closes (#${close}) before the test (#${test}); a red build must not close a section`);
   return `test #${test} < close #${close}`;
 });
 
 check("changelog-before-tag", () => {
-  need(indexOf(buildSteps, /^create the release tag$/) < 0, "the build job creates a tag; the tag belongs to publish");
-  need(!/^\s+git tag /m.test(build), "the build job runs `git tag`");
-  const close = at(buildSteps, /^close the changelog section$/);
-  need(close >= 0, "the changelog is never closed");
-  return "closed in build after the test; no tag in build";
+  const close = at(releaseSteps, /^close the changelog section$/);
+  const tag = at(releaseSteps, /^create the release tag$/);
+  need(close < tag, `the changelog closes (#${close}) after the tag (#${tag})`);
+  return `close #${close} < tag #${tag}`;
 });
 
-check("no-github-release-page", () => {
-  need(!/softprops\/action-gh-release/.test(text), "the workflow still attaches assets with softprops/action-gh-release");
-  need(!/^\s+- name: attach archives to the GitHub Release\s*$/m.test(text), "the GitHub Release attach step is still present");
-  need(!/\bgh release (?:create|edit|upload|delete)\b/.test(text), "the workflow creates, amends or deletes a GitHub Release page");
-  need(!/^\s+PRODUCT_TAG:/m.test(text), "a rolling product tag is still configured for a release page");
-  need(indexOf(buildSteps, /^attach archives/) < 0 && indexOf(publishSteps, /^attach archives/) < 0, "an attach step remains in build or publish");
-  return "no release page is created, amended or deleted; npm is the release";
+check("npm-creates-no-github-release", () => {
+  need(!/softprops\/action-gh-release/.test(text), "the workflow attaches assets with softprops/action-gh-release");
+  need(!/\bgh release (?:create|edit|upload|delete)\b/.test(text), "the npm workflow creates, amends or deletes a GitHub Release page; the CI workflow owns it");
+  return "no GitHub Release page from the npm workflow";
 });
 
 check("tag-guarded", () => {
-  const tag = at(publishSteps, /^create the release tag$/);
-  const pub = at(publishSteps, /^publish to npm/);
+  const tag = at(releaseSteps, /^create the release tag$/);
+  const pub = at(releaseSteps, /^publish to npm/);
   need(tag < pub, `the tag (#${tag}) must precede npm publish (#${pub})`);
-  const raw = publishSteps[tag].raw;
+  const raw = releaseSteps[tag].raw;
   need(/release_mode\.outputs\.current/.test(raw), "the tag step is not guarded by the stale-tag check");
   need(/inputs\.dry_run == false/.test(raw), "the tag step is not guarded by dry_run");
-  return `tag #${tag} before npm publish #${pub}, guarded by stale check + dry_run`;
+  const pubRaw = releaseSteps[pub].raw;
+  need(/registry_check\.outputs\.skip_publish/.test(pubRaw), "npm publish is not guarded by the registry idempotency check");
+  return `tag #${tag} before npm publish #${pub}, guarded by stale check + dry_run + registry state`;
 });
 
-check("publish-reads-derived-tag", () => {
-  const env = /^  publish:[\s\S]*?\n    env:\n      RELEASE_TAG: (.+)$/m.exec(text);
-  need(env, "publish has no RELEASE_TAG env");
-  need(env[1].trim() === "v${{ needs.build.outputs.version }}", `publish RELEASE_TAG is '${env[1].trim()}', not built from needs.build.outputs.version`);
+check("derived-tag-env", () => {
+  const derive = at(releaseSteps, /^derive release version$/);
+  need(/RELEASE_TAG=v/.test(releaseSteps[derive].raw), "derive does not publish RELEASE_TAG=v<version>");
   need(!/inputs\.version/.test(text), "the workflow still references inputs.version");
-  return "publish tags v${{ needs.build.outputs.version }}";
+  need(!/needs\./.test(text), "the workflow still reads another job's outputs via needs.");
+  return "RELEASE_TAG=v${{ steps.derive.outputs.version }} via GITHUB_ENV, no needs";
 });
 
 check("runtime-ships-in-npm", () => {
-  const stage = at(buildSteps, /^stage npm package from the filled manifest$/);
-  const raw = buildSteps[stage].raw;
+  const stage = at(releaseSteps, /^stage npm package from the filled manifest$/);
+  const raw = releaseSteps[stage].raw;
   need(/npm-stage\\bin/.test(raw), "the built runtime zip is not copied into npm-stage/bin");
   need(/dist\\/.test(raw) && /bundle/.test(raw), "the staged zip is not sourced from the built archive");
   need(/stageFiles/.test(raw), "the staged runtime zip is not covered by the stage-file assertions");
-  need(indexOf(publishSteps, /^assert runtime bundle rides in the npm tarball$/) >= 0, "publish does not assert the runtime zip is inside the tarball");
-  const clean = buildSteps[at(buildSteps, /^cleanroom check/)].raw;
+  need(indexOf(releaseSteps, /^assert runtime bundle rides in the npm tarball$/) >= 0, "the release job does not assert the runtime zip is inside the tarball");
+  const clean = releaseSteps[at(releaseSteps, /^cleanroom check/)].raw;
   need(!/--bundle/.test(clean), "the cleanroom is still fed an external bundle instead of the tarball's own");
-  return "built zip staged into npm-stage/bin, asserted in publish, cleanroom installs the tarball as-is";
+  return "built zip staged into npm-stage/bin, asserted before publish, cleanroom installs the tarball as-is";
+});
+
+check("single-job-no-needs", () => {
+  need(release !== null, "the release job is missing");
+  need(jobText("build") === null && jobText("publish") === null, "a build or publish job remains; the lane is one job");
+  need(!/^\s+needs:/m.test(text), "a needs: line remains; the solo job must not depend on CI or any other job");
+  return "exactly one job (release), no needs";
+});
+
+check("ci-gate", () => {
+  const gate = at(releaseSteps, /^assert a successful CI run exists/);
+  const raw = releaseSteps[gate].raw;
+  need(/check-runs/.test(raw), "the CI gate does not query check-runs for the commit");
+  need(/GH_TOKEN/.test(raw), "the CI gate does not pass GH_TOKEN");
+  need(/inputs\.skip_ci_gate != true/.test(raw), "the CI gate is not overridable by skip_ci_gate alone");
+  need(!/uses:.*\bci\b/.test(raw), "the gate reruns CI instead of reading its existing check-run");
+  return "gh api check-runs for the SHA, build conclusion success, skip_ci_gate is the only override";
+});
+
+check("registry-idempotent", () => {
+  const reg = at(releaseSteps, /^check registry publication state$/);
+  const raw = releaseSteps[reg].raw;
+  need(/npm view/.test(raw) && /gitHead/.test(raw), "the registry check does not read gitHead");
+  need(/skip_publish=true/.test(raw), "a same-SHA publication is not a resumable skip");
+  need(/already published from/.test(raw) && /exit 1/.test(raw), "a different-SHA publication is not a fatal conflict");
+  return "gitHead == HEAD skips as success; different gitHead fails as conflict";
+});
+
+check("publish-command", () => {
+  const pub = at(releaseSteps, /^publish to npm/);
+  const raw = releaseSteps[pub].raw;
+  need(/npm publish \.\/npm-stage --access public/.test(raw), "publish is not `npm publish ./npm-stage --access public` over OIDC");
+  need(!/--provenance/.test(raw), "an explicit --provenance flag appeared; provenance stays automatic over OIDC");
+  need(/id-token: write/.test(release), "the job lacks id-token: write for OIDC trusted publishing");
+  return "npm publish ./npm-stage --access public, OIDC automatic provenance, no token";
+});
+
+check("readback-githead", () => {
+  const verify = at(releaseSteps, /^verify published gitHead$/);
+  const raw = releaseSteps[verify].raw;
+  need(/seq 1 72/.test(raw) && /sleep 5/.test(raw), "read-back is not the 72 attempts x 5s poll");
+  need(/gitHead/.test(raw), "read-back does not verify gitHead");
+  need(/registry_check\.outputs\.skip_publish/.test(raw), "read-back is not conditioned on the publish step");
+  return "72 attempts x 5s until npm view gitHead == HEAD";
 });
 
 const w = (s, n) => s.padEnd(n);

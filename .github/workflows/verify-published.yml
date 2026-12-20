@@ -5,8 +5,8 @@
 # public registry install and the server boots. A red here never blocks a
 # release and never strands a tag: npm versions are immutable, so a failure in
 # this job cannot be re-run green for the version under test. It is a report, not
-# a gate. The release path is .github/workflows/release.yml and its jobs are
-# exactly `build` and `publish`.
+# a gate. The npm path is .github/workflows/release.yml (one `release` job);
+# the GitHub Release is created by ci.yml on the same tag.
 #
 # Why it lives here: the poll below waits on npm's READ path, which is served by
 # replicas that lag the publish by seconds to minutes. That is a property of

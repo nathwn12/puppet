@@ -8,7 +8,7 @@ use std::sync::{LazyLock, Mutex};
 use serde_json::{Map, Value};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, SetLastError, FILETIME, HANDLE, HWND, LPARAM, POINT, RECT,
+    CloseHandle, GetLastError, SetLastError, FILETIME, HANDLE, HWND, LPARAM, RECT,
 };
 use windows_sys::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
@@ -630,10 +630,6 @@ pub fn py_dumps(v: &Value) -> String {
     py_dumps_sep(v, ": ", ", ")
 }
 
-pub fn py_dumps_compact(v: &Value) -> String {
-    py_dumps_sep(v, ":", ",")
-}
-
 pub fn py_repr_value(v: &Value) -> String {
     match v {
         Value::Null => "None".to_string(),
@@ -915,6 +911,15 @@ pub(crate) fn exe_of_pid(pid: u32) -> String {
     }
 }
 
+pub(crate) fn exe_of_pid_cached(pid: u32, cache: &mut HashMap<u32, String>) -> String {
+    if let Some(v) = cache.get(&pid) {
+        return v.clone();
+    }
+    let v = exe_of_pid(pid);
+    cache.insert(pid, v.clone());
+    v
+}
+
 pub(crate) fn process_created(pid: u32) -> Option<u64> {
     if pid == 0 {
         return None;
@@ -1051,25 +1056,10 @@ pub(crate) fn window_elevated(hwnd: HWND) -> Option<bool> {
     process_elevated(pid)
 }
 
-fn client_rect_screen(hwnd: HWND) -> Vec<i32> {
-    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
-    unsafe {
-        let mut rc = RECT::default();
-        if GetClientRect(hwnd, &mut rc) != 0 {
-            let mut p0 = POINT { x: 0, y: 0 };
-            let mut p1 = POINT {
-                x: rc.right,
-                y: rc.bottom,
-            };
-            if ClientToScreen(hwnd, &mut p0) != 0 && ClientToScreen(hwnd, &mut p1) != 0 {
-                return vec![p0.x, p0.y, p1.x, p1.y];
-            }
-        }
-        vec![0, 0, 0, 0]
-    }
-}
-
-pub(crate) fn window_info_trimmed(hwnd: HWND) -> Option<Map<String, Value>> {
+pub(crate) fn window_info_trimmed(
+    hwnd: HWND,
+    cache: &mut HashMap<u32, String>,
+) -> Option<Map<String, Value>> {
     unsafe {
         if IsWindowVisible(hwnd) == 0 {
             return None;
@@ -1083,7 +1073,10 @@ pub(crate) fn window_info_trimmed(hwnd: HWND) -> Option<Map<String, Value>> {
         let mut m = Map::new();
         m.insert("hwnd".to_string(), Value::from(hwnd as i64));
         m.insert("pid".to_string(), Value::from(pid as i64));
-        m.insert("exe".to_string(), Value::from(exe_of_pid(pid)));
+        m.insert(
+            "exe".to_string(),
+            Value::from(exe_of_pid_cached(pid, cache)),
+        );
         m.insert("title".to_string(), Value::from(win_text(hwnd)));
         m.insert(
             "rect".to_string(),
@@ -1105,9 +1098,10 @@ pub(crate) fn window_info_trimmed(hwnd: HWND) -> Option<Map<String, Value>> {
         m.insert(
             "client_rect".to_string(),
             Value::from(
-                client_rect_screen(hwnd)
+                crate::target::client_rect_screen(hwnd as i64)
+                    .unwrap_or([0, 0, 0, 0])
                     .iter()
-                    .map(|v| Value::from(*v as i64))
+                    .map(|v| Value::from(*v))
                     .collect::<Vec<_>>(),
             ),
         );
@@ -1129,6 +1123,7 @@ fn candidates() -> Vec<Cand> {
     unsafe {
         let fg = GetForegroundWindow();
         let mut rows: Vec<Cand> = Vec::new();
+        let mut cache: HashMap<u32, String> = HashMap::new();
         for h in enum_windows() {
             if IsWindowVisible(h) == 0 {
                 continue;
@@ -1137,7 +1132,7 @@ fn candidates() -> Vec<Cand> {
             rows.push(Cand {
                 hwnd: h,
                 pid,
-                exe: exe_of_pid(pid),
+                exe: exe_of_pid_cached(pid, &mut cache),
                 title: win_text(h),
                 class: win_class(h),
                 foreground: h == fg,
@@ -1252,16 +1247,38 @@ pub mod uia;
 const GIT_SHA: &str = env!("PUPPET_GIT_SHA");
 const GIT_DIRTY: &str = env!("PUPPET_GIT_DIRTY");
 
+const USAGE: &str = "\
+Usage: puppet [OPTIONS]
+
+Serve MCP over stdio. With no arguments this is what an MCP client uses.
+
+Options:
+  --help, -h       Print this help to stdout and exit 0
+  --version, -V    Print the version to stdout and exit 0
+
+Any other argument (or extra arguments alongside --help/--version) prints
+this usage to stderr and exits 2.
+";
+
 fn main() {
-    if std::env::args_os()
-        .skip(1)
-        .any(|a| a == "--version" || a == "-V")
-    {
-        println!(
-            "puppet {} ({GIT_SHA}{GIT_DIRTY})",
-            env!("CARGO_PKG_VERSION")
-        );
-        return;
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    match args.as_slice() {
+        [] => {}
+        [only] if only == "--help" || only == "-h" => {
+            print!("{USAGE}");
+            return;
+        }
+        [only] if only == "--version" || only == "-V" => {
+            println!(
+                "puppet {} ({GIT_SHA}{GIT_DIRTY})",
+                env!("CARGO_PKG_VERSION")
+            );
+            return;
+        }
+        _ => {
+            eprint!("{USAGE}");
+            std::process::exit(2);
+        }
     }
     unsafe {
         if SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) == 0 {

@@ -40,10 +40,6 @@ pub fn current_token() -> Option<Arc<AtomicBool>> {
     CURRENT.with(|c| c.borrow().clone())
 }
 
-pub fn token_cancelled(token: &AtomicBool) -> bool {
-    token.load(Ordering::SeqCst)
-}
-
 pub fn set_current(token: Arc<AtomicBool>) {
     CURRENT.with(|c| *c.borrow_mut() = Some(token));
 }

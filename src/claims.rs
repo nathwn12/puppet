@@ -53,33 +53,6 @@ pub const REFUSALS: &[(&str, &str, &str)] = &[
     ("wait_for", "read", ""),
 ];
 
-pub const INVARIANTS: &[(&str, &str)] = &[
-    (
-        "I1",
-        "SendInput, SetCursorPos, SetForegroundWindow, BringWindowToTop and mouse_event have no call site anywhere: the mechanism to steal cannot be called",
-    ),
-    (
-        "I2",
-        "every refusal happens before anything is sent, under dry_run too",
-    ),
-    (
-        "I3",
-        "the target lock is revalidated before every action, so a vanished or replaced window refuses instead of being driven",
-    ),
-    (
-        "I4",
-        "nothing falls back to the foreground window: without a target an acting verb refuses",
-    ),
-    (
-        "I5",
-        "the server never elevates itself and never escalates a permission",
-    ),
-    (
-        "I6",
-        "a property that never appears means the control has no such pattern, never that it is false",
-    ),
-];
-
 pub const LIMITS: &[(&str, &str)] = &[
     (
         "bursts",

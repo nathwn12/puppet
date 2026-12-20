@@ -2013,6 +2013,7 @@ pub fn do_burst(args: &DoArgs) -> String {
     };
     let private_desktop = false;
     let mut posted_total: i64 = 0;
+    let mut budget_exceeded = false;
 
     let mut st = Burst {
         pending: Vec::new(),
@@ -2025,7 +2026,7 @@ pub fn do_burst(args: &DoArgs) -> String {
     };
 
     for (i, a) in actions.iter().enumerate() {
-        if t_all.elapsed() >= budget {
+        if budget_exceeded || t_all.elapsed() >= budget {
             let mut m = base_entry(i, &Value::from("burst"), false, 0.0);
             m.insert("code".to_string(), Value::from("burst_budget_exceeded"));
             m.insert(
@@ -2754,9 +2755,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                             }
                             None => {
                                 for (msg, w, l) in &ups {
-                                    if bg_post(tgt, *msg, *w, *l) {
-                                        posted += 1;
-                                    }
+                                    let _ = bg_post(tgt, *msg, *w, *l);
                                 }
                                 return Ok(Some(budget_stop(i, &typ_v, &t0, budget, "a held key")));
                             }
@@ -3179,7 +3178,10 @@ pub fn do_burst(args: &DoArgs) -> String {
         })();
 
         match step {
-            Ok(Some(m)) => st.results.push(m),
+            Ok(Some(m)) => {
+                budget_exceeded |= m.get("code") == Some(&Value::from("burst_budget_exceeded"));
+                st.results.push(m);
+            }
             Ok(None) => {}
             Err(e) => {
                 let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
