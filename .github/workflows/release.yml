@@ -246,7 +246,7 @@ jobs:
               }
             }
             console.log('packaged manifest matches built assets: ' + built.runtime.archive.sha256.slice(0, 12) + '… / ' + built.runtime.server.sha256.slice(0, 12) + '…');
-          "packed-check/manifest.json"
+          " "packed-check/manifest.json"
       - name: assert runtime bundle rides in the npm tarball
         shell: bash
         run: |
