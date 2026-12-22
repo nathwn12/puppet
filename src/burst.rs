@@ -13,6 +13,13 @@ const MAX_CLICK_COUNT: i64 = 100;
 
 pub const BURST_MAX_ACTIONS: usize = 256;
 
+// Runtime mirrors of schema bounds (TOOL_DO maxLength; resize ceiling).
+const SET_VALUE_TEXT_MAX_CHARS: usize = 1_048_576;
+const RESIZE_MAX_DIMENSION: i32 = 32768;
+
+// Cap wait_for winner pages: bounds a churning target whose winner never appears.
+const WF_WINNER_MAX_PAGES: usize = 200;
+
 pub const BURST_BUDGET: std::time::Duration = std::time::Duration::from_secs(300);
 const BUDGET_TEST_VAR: &str = "PUPPET_TEST_BURST_BUDGET_MS";
 const BUDGET_TEST_MIN: std::time::Duration = std::time::Duration::from_millis(500);
@@ -759,16 +766,29 @@ fn wf_element_enabled(tgt: i64, backend: &str, entry: &Map<String, Value>) -> Op
     }
 }
 
-fn wf_winner_current(hwnd: HWND, elem: &Value, winner: &Map<String, Value>) -> bool {
+fn wf_winner_current(
+    hwnd: HWND,
+    elem: &Value,
+    winner: &Map<String, Value>,
+    deadline: Instant,
+) -> bool {
     let mut offset = 0usize;
+    let mut pages = 0usize;
     loop {
+        if crate::cancel::cancelled() || Instant::now() >= deadline {
+            return false;
+        }
+        pages += 1;
+        if pages > WF_WINNER_MAX_PAGES {
+            return false;
+        }
         let model = element_model(hwnd, crate::UIA_DEPTH_LIMIT, offset);
         if let Some(e) = match_element(&model.entries, Some(elem), None).0 {
             return entry_str(&e, "fp") == entry_str(winner, "fp");
         }
         match model.next_offset {
-            Some(n) => offset = n,
-            None => return false,
+            Some(n) if n > offset => offset = n,
+            _ => return false,
         }
     }
 }
@@ -1125,8 +1145,13 @@ fn wait_for(
                             None
                         };
                         if element_wait_satisfied(&state, true, enabled) {
-                            let current =
-                                enabled.is_none() || wf_winner_current(h as HWND, &elem_v, &e);
+                            let current = enabled.is_none()
+                                || wf_winner_current(
+                                    h as HWND,
+                                    &elem_v,
+                                    &e,
+                                    *t0 + Duration::from_secs_f64(timeout_s),
+                                );
                             if current {
                                 if let Some(l) = lock {
                                     if let Err(err) = l.revalidate() {
@@ -2093,6 +2118,25 @@ pub fn do_burst(args: &DoArgs) -> String {
             }
         }
         if typ == "set_value" || (typ == "type" && has_element) {
+            if typ == "set_value" {
+                let text = ad.get("text").map(py_str).unwrap_or_default();
+                let n_chars = text.chars().count();
+                if n_chars > SET_VALUE_TEXT_MAX_CHARS {
+                    let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                    m.insert("code".to_string(), Value::from("bad_action"));
+                    m.insert(
+                        "error".to_string(),
+                        Value::from(format!(
+                            "bad_action: set_value text too long ({n_chars} chars, max {SET_VALUE_TEXT_MAX_CHARS})"
+                        )),
+                    );
+                    if dry_run {
+                        m.insert("dry_run".to_string(), Value::from(true));
+                    }
+                    st.results.push(m);
+                    continue;
+                }
+            }
             let sel = ad.get("element").map(py_str).unwrap_or_default();
             let e = crate::gate::uia_text_unavailable(sel.trim());
             let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
@@ -2262,8 +2306,10 @@ pub fn do_burst(args: &DoArgs) -> String {
                     if is_resize {
                         let w = parse_i("width")?;
                         let h = parse_i("height")?;
-                        if w < 0 || h < 0 {
-                            return Err("width/height must be >= 0".to_string());
+                        if !(0..=RESIZE_MAX_DIMENSION).contains(&w)
+                            || !(0..=RESIZE_MAX_DIMENSION).contains(&h)
+                        {
+                            return Err(format!("width/height must be 0..={RESIZE_MAX_DIMENSION}"));
                         }
                         if dry_run {
                             return Ok(());
@@ -4212,6 +4258,26 @@ mod tests {
         let actions = vec![serde_json::json!({"type": "set_value", "element": "name:OK"})];
         let (_, first) = burst_bg(&actions, &bg, true);
         assert_set_value_refused(&first, "name:OK");
+    }
+
+    #[test]
+    fn set_value_overlong_text_rejected_at_runtime_cap() {
+        let _g = crate::fixture::desktop();
+        let (fx, bg) = fixture_bg();
+        let _ = fx.hwnd();
+        let actions = vec![serde_json::json!({
+            "type": "set_value",
+            "element": "name:OK",
+            "text": "x".repeat(SET_VALUE_TEXT_MAX_CHARS + 1),
+        })];
+        let (_, first) = burst_bg(&actions, &bg, true);
+        assert_eq!(first.get("ok"), Some(&Value::from(false)), "{first:?}");
+        let e = first.get("error").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(
+            e.contains("1048576"),
+            "over-cap set_value text must name the bound, got: {e}"
+        );
+        assert_eq!(fx.edit_text(), "", "over-cap text must never be written");
     }
 
     #[test]

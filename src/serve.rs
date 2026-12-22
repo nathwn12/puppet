@@ -11,12 +11,18 @@ use serde_json::{Map, Value};
 use std::io::{BufRead, Write};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
-    mpsc, Arc, Condvar, LazyLock, Mutex,
+    mpsc::{self, RecvTimeoutError},
+    Arc, Condvar, LazyLock, Mutex,
 };
 use std::time::{Duration, Instant};
 
 const WORKER_COUNT: usize = 4;
 const MAX_IN_FLIGHT: usize = 8;
+// Wait bounds: pump polls client_dead every CLIENT_POLL_INTERVAL (notices half-open disconnect with idle stdin); EOF drain <= EOF_DRAIN_TIMEOUT=2s (pinned by tests/concurrency.rs); input-lock wait >300s burst budget so a legitimate holder releases first.
+const CLIENT_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const EOF_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+const INPUT_LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(310);
 
 struct InputGuard;
 
@@ -31,13 +37,14 @@ impl Drop for InputGuard {
 }
 
 fn lock_input_cancellable() -> Option<InputGuard> {
+    let started = Instant::now();
     loop {
         let mut busy = INPUT_BUSY.lock().unwrap_or_else(|e| e.into_inner());
         if !*busy {
             *busy = true;
             return Some(InputGuard);
         }
-        if crate::cancel::cancelled() {
+        if crate::cancel::cancelled() || started.elapsed() >= INPUT_LOCK_WAIT_TIMEOUT {
             return None;
         }
         let (guard, _timeout) = match INPUT_FREE.wait_timeout(busy, Duration::from_millis(50)) {
@@ -969,9 +976,8 @@ fn pump<R: BufRead + Send + 'static, W: Write + Send + 'static>(
         let client_dead = client_dead.clone();
         std::thread::spawn(move || loop {
             let job = {
-                rx.lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .recv()
+                let rxg = rx.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                rxg.recv_timeout(WORKER_POLL_INTERVAL)
             };
             match job {
                 Ok(j) => run_tool_job(
@@ -981,7 +987,12 @@ fn pump<R: BufRead + Send + 'static, W: Write + Send + 'static>(
                     &client_dead,
                     production_execute,
                 ),
-                Err(_) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    if client_dead.load(Ordering::SeqCst) {
+                        break;
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
             }
         });
     }
@@ -995,13 +1006,18 @@ fn pump<R: BufRead + Send + 'static, W: Write + Send + 'static>(
         }
     });
     let sink_ref: &Mutex<W> = &sink;
+    // Exit codes: 0 = clean EOF after drain; 1 = stdout write failure on either path (test-pinned).
+    let mut exit_code: i32 = 0;
     loop {
         if client_dead.load(Ordering::SeqCst) {
-            return 0;
+            exit_code = 1;
+            break;
         }
-        let line = match line_rx.recv() {
+        let line = match line_rx.recv_timeout(CLIENT_POLL_INTERVAL) {
             Ok(line) => line,
-            Err(_) => break,
+            // Idle stdin: recheck client_dead instead of blocking (half-open disconnect).
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
         };
         let line = match line {
             Ok(l) => l,
@@ -1015,39 +1031,50 @@ fn pump<R: BufRead + Send + 'static, W: Write + Send + 'static>(
             Ok(v) => v,
             Err(_) => {
                 if write_error(sink_ref, &Value::Null, -32700, "Parse error").is_err() {
-                    return 1;
+                    exit_code = 1;
+                    break;
                 }
                 continue;
             }
         };
         if v.is_array() {
             if write_error(sink_ref, &Value::Null, -32600, "Invalid Request").is_err() {
-                return 1;
+                exit_code = 1;
+                break;
             }
             continue;
         }
         if !v.is_object() {
             if write_error(sink_ref, &Value::Null, -32600, "Invalid Request").is_err() {
-                return 1;
+                exit_code = 1;
+                break;
             }
             continue;
         }
         if handle_fast(&v, sink_ref, &tx, &in_flight) {
-            return 1;
+            exit_code = 1;
+            break;
         }
     }
+    // Stop intake, drain in-flight <= EOF_DRAIN_TIMEOUT, flush, return; stragglers abandoned at exit (in-process RAII, no OS hooks).
     drop(tx);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while in_flight.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+    let drain_deadline = Instant::now() + EOF_DRAIN_TIMEOUT;
+    while in_flight.load(Ordering::SeqCst) > 0 && Instant::now() < drain_deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
-    0
+    {
+        let mut g = sink_ref
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ = g.flush();
+    }
+    exit_code
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::{Read, Write};
 
     fn run_pump(input: &[u8]) -> (i32, String) {
         let sink: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
@@ -1118,6 +1145,94 @@ mod tests {
         let sink: Arc<Mutex<FailWriter>> = Arc::new(Mutex::new(FailWriter));
         let code = pump(std::io::Cursor::new(framed), sink);
         assert_eq!(code, 1, "broken stdout must stop the pump with code 1");
+    }
+
+    struct CountingFailWriter {
+        writes: Arc<AtomicUsize>,
+    }
+
+    impl Write for CountingFailWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+    }
+
+    // Yields buffered lines, then blocks reads until gate opens (idle stdin = half-open).
+    struct GateReader {
+        inner: std::io::Cursor<Vec<u8>>,
+        fill_calls: Arc<AtomicUsize>,
+        open: Arc<(Mutex<bool>, Condvar)>,
+    }
+
+    impl Read for GateReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.inner.read(buf)
+        }
+    }
+
+    impl BufRead for GateReader {
+        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+            if self.fill_calls.fetch_add(1, Ordering::SeqCst) >= 1 {
+                let (lock, cvar) = &*self.open;
+                let mut opened = lock.lock().unwrap_or_else(|p| p.into_inner());
+                while !*opened {
+                    let (g, _) = cvar
+                        .wait_timeout(opened, Duration::from_secs(10))
+                        .unwrap_or_else(|p| p.into_inner());
+                    opened = g;
+                }
+            }
+            self.inner.fill_buf()
+        }
+
+        fn consume(&mut self, amt: usize) {
+            self.inner.consume(amt);
+        }
+    }
+
+    #[test]
+    fn half_open_disconnect_exits_nonzero_without_stdin_eof() {
+        let open = Arc::new((Mutex::new(false), Condvar::new()));
+        let mut line = br#"{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"list_windows","arguments":{}}}"#.to_vec();
+        line.push(b'\n');
+        let reader = GateReader {
+            inner: std::io::Cursor::new(line),
+            fill_calls: Arc::new(AtomicUsize::new(0)),
+            open: open.clone(),
+        };
+        let writes = Arc::new(AtomicUsize::new(0));
+        let sink: Arc<Mutex<CountingFailWriter>> = Arc::new(Mutex::new(CountingFailWriter {
+            writes: writes.clone(),
+        }));
+        let (done_tx, done_rx) = mpsc::channel::<i32>();
+        std::thread::spawn(move || {
+            let code = pump(reader, sink);
+            let _ = done_tx.send(code);
+        });
+        let t0 = Instant::now();
+        while writes.load(Ordering::SeqCst) == 0 {
+            assert!(
+                t0.elapsed() < Duration::from_secs(10),
+                "worker must attempt the doomed emit"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Gate shut, stdin open: pump polls client_dead, must drain + exit 1 with no EOF.
+        let code = done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("pump must exit on half-open disconnect without stdin EOF");
+        assert_eq!(code, 1, "broken stdout must exit 1 on the worker path too");
+        assert!(
+            !*open.0.lock().unwrap_or_else(|p| p.into_inner()),
+            "test must not have opened the stdin gate"
+        );
+        let (lock, cvar) = &*open;
+        *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        cvar.notify_all();
     }
 
     fn dispatch_test_job(in_flight: &Arc<AtomicUsize>, id: i64, tool: &str) -> ToolJob {

@@ -154,6 +154,8 @@ only shorten the `do` budget (clamped to 500 ms..300 s, `src/burst.rs`), and
 provider once per process (`src/deadline.rs`). `PUPPET_GIT_SHA` / `PUPPET_GIT_DIRTY`
 in `--version` output are injected by `build.rs` at compile time, not read at run time.
 
+A cold release build that misses the cache takes ~34 s locally; incremental rebuilds are faster. Treat it as a local measurement, not a guarantee.
+
 Tool-level defaults live with each tool below.
 
 ## Every tool
@@ -172,7 +174,7 @@ It is still annotated non-read-only and destructive-capable: with `out` it write
 | `window` | `null` | Selector for a side-effect-free window capture. |
 | `region` | `null` | `[left,top,right,bottom]` in virtual-desktop px, applied after the window crop. |
 | `max_px` | `800` | Long-edge clamp, aspect-preserving, never upscales; hard cap 1280. Omitted means 800; an explicit `null` means the 1280 cap. |
-| `fmt` | `"jpeg"` | `jpeg` by default (`jpg` is an alias), or explicit `png`. |
+| `fmt` | `"jpeg"` | `jpeg` by default (`jpg` is an alias), or explicit `png`. Explicit `png` is opt-in and costs about 31% more than the jpeg default. |
 | `quality` | `80` | JPEG quality 1..100; PNG ignores it (a `quality` sent with `png` warns `quality_ignored`). |
 | `grid` | `false` | Overlay a light 128 px lattice. |
 | `allow_crop_fallback` | `false` | Permit a foreground-only desktop crop to `dwm_rect` when `PrintWindow` refuses. |

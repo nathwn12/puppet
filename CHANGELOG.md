@@ -5,14 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [9.0.2] - 2026-12-22
 
 ### Fixed
-- Tree formatted and clippy errors cleared so the required `build` gate passes on main again; the blocking CI job now skips live-desktop fixture tests, so display-dependent tests no longer flake the required gate.
 - `puppet.exe` CLI arguments are now strict (gauntlet batch1): `--help`/`-h` print usage to stdout and exit 0; unknown arguments and extra arguments alongside `--help`/`--version` print usage to stderr and exit 2. Previously any argument silently served stdio MCP. No-args stdio serving and `--version`/`-V` output are unchanged.
+- Actions after burst-budget expiry are refused instead of running past the budget.
+- A target cache miss re-resolves against a fresh enumeration instead of acting on the stale entry.
+- `do` results state the discarded `bg_post` count explicitly.
 
 ### Changed
-- Dependabot Actions bumps, a dated 9.0.0 changelog section, and a code-comment purge. No launcher or engine behaviour change beyond the CI fixes above.
+- Perf: `list_windows` uses a per-call pid-to-exe cache.
+- Internal cleanup: zero-reference symbols deleted and `windows-sys` features trimmed; `client_rect_screen` deduped onto `target` and `token_cancelled` inlined; four redundant dxgi `pick_output` tests deleted. No tool-surface change.
+- CI: fast/clippy/test legs run in parallel under the `build` aggregator, and the npm release runs as a solo job with a CI-owned GitHub Release. `serde_json` bumped; the planted `ai/llms.txt` removed; Dependabot cargo group merged. Test-only: the settle pause now lands between burst clicks (not trailing), and the Win32 fixture button index is derived from enumeration.
+
+## [9.0.1] - 2026-12-12
+
+### Changed
+- Version-bump release: the bump commit closes the range. No launcher or engine behaviour change; the four-tool surface from 9.0.0 is unchanged.
+- CI fixes: tree formatted and clippy errors cleared so the required `build` gate passes on main again, and the blocking CI job skips live-desktop fixture tests so display-dependent tests no longer flake the required gate.
+- Dependabot Actions bumps, a dated 9.0.0 changelog section, and a code-comment purge.
 
 ## [9.0.0] - 2026-12-11
 

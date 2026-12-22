@@ -4,9 +4,9 @@
 
 <h1 align="center">Puppet Flash</h1>
 
-<p align="center"><strong>Four tools. A 7,172-byte tools/list. A 1,965,056-byte binary. 11.6 ms median startup, measured locally (not a guarantee).</strong></p>
+<p align="center"><strong>Four tools. A 1,463,296-byte binary, measured locally (not a guarantee).</strong></p>
 
-Measured on a release build: 7,172 bytes is the length of the legacy raw JSON-RPC <code>tools/list</code> response line (2025-11-25 negotiated era). 1,965,056 bytes is the file length of <code>target/release/puppet.exe</code> (SHA256 `84B4632E3E69EF339E252BFA110B02597A2A48A210160EBE0409A06939D59BDB`). 11.6 ms is the median of five spawn-to-<code>initialize</code>-reply timings, a local measurement and not a guarantee.
+Measured on a release build: 1,463,296 bytes is the file length of <code>target/release/puppet.exe</code>, a local measurement and not a guarantee.
 
 <p align="center">
   <a href="https://www.npmjs.com/package/puppet-mcp"><img src="https://img.shields.io/npm/v/puppet-mcp" alt="npm version" /></a>
@@ -25,7 +25,7 @@ Four tools, each with an input and output schema:
 
 - `list_windows` - visible top-level windows with hwnd, pid, exe, title, rects, and dpi. Read-only.
 - `elements` - structured UI elements for one locked window, each with a ref and fingerprint (`fp`) for guarded actions. Optional `role`, `name`, `visible` and `region` filters page the filtered sequence over the unfiltered walk cache. Zero pixels, no focus change.
-- `screenshot` - one window or a screen region as jpeg (quality 80, max 800 px by default, hard cap 1280 px) with a compact coordinate map. Optional `element`+`expect_fp` crops to one control and refuses a stale or offscreen one with a typed error. No activation; the pointer is never in the pixels.
+- `screenshot` - one window or a screen region as jpeg (quality 80, max 800 px by default, hard cap 1280 px; jpeg is the parity default, explicit png is opt-in at about 31% more) with a compact coordinate map. Optional `element`+`expect_fp` crops to one control and refuses a stale or offscreen one with a typed error. No activation; the pointer is never in the pixels.
 - `do` - an ordered batch of lite actions against one locked target: `invoke`, `click`, `type`, `key`, `set_value`, `move_window`, `resize_window`, `wait_for`. Element actions require `expect_fp`; a stale fingerprint refuses with `stale_ref`. `set_value` is in the schema but always refuses with `background_unavailable` naming the element. Its UIA provider may take the foreground. `type` on an element refuses the same way. Optional `compact:true` returns a short confirmation per action and leaves the default output unchanged.
 
 Nothing falls back to the foreground window. The pointer never moves, the owner window never activates, and the clipboard is never touched.

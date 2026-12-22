@@ -73,6 +73,7 @@ unsafe fn guard_edit(hwnd: HWND) {
     }
 }
 
+// Mirror of wide() in src/bin/puppet_fixture_app.rs — separate bin crates, no shared lib target; keep in sync.
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }

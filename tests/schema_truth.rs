@@ -667,7 +667,8 @@ const TOOL_BUDGETS: [(&str, usize); 4] = [
     ("do", 6000),
     ("elements", 3200),
 ];
-const BUDGET_SUM: usize = 9500;
+// 9500 -> 10100 (Phase B): Pine-ordered schema bounds (do/elements/screenshot) grew the consts to 10079 bytes; per-tool budgets unchanged.
+const BUDGET_SUM: usize = 10100;
 
 fn tool_const(name: &str) -> String {
     let src = std::fs::read_to_string(

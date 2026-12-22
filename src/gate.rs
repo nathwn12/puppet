@@ -22,17 +22,25 @@ pub struct GateError {
     pub message: String,
 }
 
+pub(crate) fn error_text(code: &str, message: &str) -> String {
+    format!("{code}: {message}")
+}
+
+pub(crate) fn error_map(code: &str, message: &str) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("ok".to_string(), Value::from(false));
+    m.insert("code".to_string(), Value::from(code));
+    m.insert("error".to_string(), Value::from(error_text(code, message)));
+    m
+}
+
 impl GateError {
     pub fn text(&self) -> String {
-        format!("{}: {}", self.code, self.message)
+        error_text(self.code, &self.message)
     }
 
     pub fn to_map(&self) -> Map<String, Value> {
-        let mut m = Map::new();
-        m.insert("ok".to_string(), Value::from(false));
-        m.insert("code".to_string(), Value::from(self.code));
-        m.insert("error".to_string(), Value::from(self.text()));
-        m
+        error_map(self.code, &self.message)
     }
 }
 
