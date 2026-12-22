@@ -202,6 +202,7 @@ fn caps_register_class(name: &str, proc_: WNDPROC) {
     }
 }
 
+// Mirror of wide() in src/fixture.rs — separate bin crates, no shared lib target; keep in sync.
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }

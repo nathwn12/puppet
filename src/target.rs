@@ -27,14 +27,11 @@ impl TargetError {
     }
 
     pub fn text(&self) -> String {
-        format!("{}: {}", self.code, self.message)
+        crate::gate::error_text(self.code, &self.message)
     }
 
     pub fn to_map(&self) -> Map<String, Value> {
-        let mut m = Map::new();
-        m.insert("ok".to_string(), Value::from(false));
-        m.insert("code".to_string(), Value::from(self.code));
-        m.insert("error".to_string(), Value::from(self.text()));
+        let mut m = crate::gate::error_map(self.code, &self.message);
         if let Some(c) = &self.candidates {
             m.insert(
                 "candidates".to_string(),

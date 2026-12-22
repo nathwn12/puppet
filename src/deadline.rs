@@ -1,11 +1,23 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 pub(crate) const UIA_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const CAPTURE_TIMEOUT: Duration = Duration::from_secs(10);
 const MIN_TIMEOUT: Duration = Duration::from_millis(50);
 const MAX_TIMEOUT: Duration = Duration::from_secs(120);
+// Cap live helpers: timed-out helpers run detached; past cap, fail fast instead of spawning more.
+const MAX_LIVE_HELPERS: usize = 16;
+static LIVE_HELPERS: LazyLock<Arc<AtomicUsize>> = LazyLock::new(|| Arc::new(AtomicUsize::new(0)));
+
+struct HelperTracker(Arc<AtomicUsize>);
+
+impl Drop for HelperTracker {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Family {
@@ -113,12 +125,45 @@ where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
+    bound_with_capped(
+        f,
+        op,
+        limit,
+        stall,
+        LIVE_HELPERS.clone(),
+        MAX_LIVE_HELPERS,
+        work,
+    )
+}
+
+fn bound_with_capped<T, F>(
+    f: Family,
+    op: &str,
+    limit: Duration,
+    stall: Option<u64>,
+    live: Arc<AtomicUsize>,
+    cap: usize,
+    work: F,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    if live.fetch_add(1, Ordering::SeqCst) >= cap {
+        live.fetch_sub(1, Ordering::SeqCst);
+        return Err(format!(
+            "error: internal: could not start the {op} helper thread: too many live helper threads ({cap} cap); the target may be wedged, retry shortly"
+        ));
+    }
+    // Reap live slot on every helper exit path (return, unwind, spawn failure).
+    let tracker = HelperTracker(live);
     let token = crate::cancel::current_token();
     let (tx, rx) = mpsc::channel::<T>();
     let helper_token = token.clone();
     let handle = match std::thread::Builder::new()
         .name(format!("puppet-{op}"))
         .spawn(move || {
+            let _tracker = tracker;
             if let Some(t) = helper_token {
                 crate::cancel::set_current(t);
             }
@@ -146,6 +191,7 @@ where
         }
         let now = std::time::Instant::now();
         if now >= deadline {
+            // Detached on purpose (deadline fired); tracker counts it live until return; capped + reaped.
             drop(handle);
             return Err(timeout_text(f, op, limit));
         }
@@ -301,5 +347,67 @@ mod tests {
             ),
             "{err}"
         );
+    }
+
+    #[test]
+    fn abandoned_helpers_are_capped_and_reaped() {
+        let live = Arc::new(AtomicUsize::new(0));
+        for _ in 0..2 {
+            let err = bound_with_capped(
+                Family::Uia,
+                "uia_activate",
+                Duration::from_millis(100),
+                None,
+                live.clone(),
+                2,
+                || {
+                    std::thread::sleep(Duration::from_secs(2));
+                    7u8
+                },
+            )
+            .expect_err("a stalled helper must time out");
+            assert!(err.starts_with("error: uia_timeout: uia_activate"), "{err}");
+        }
+        assert_eq!(
+            live.load(Ordering::SeqCst),
+            2,
+            "both stalled helpers must stay counted live"
+        );
+        let ran = Arc::new(AtomicBool::new(false));
+        let ran2 = ran.clone();
+        let started = std::time::Instant::now();
+        let err = bound_with_capped(
+            Family::Uia,
+            "uia_activate",
+            Duration::from_secs(5),
+            None,
+            live.clone(),
+            2,
+            move || {
+                ran2.store(true, Ordering::SeqCst);
+                9u8
+            },
+        )
+        .expect_err("a call past the live-helper cap must fail without spawning");
+        assert!(err.contains("too many live helper threads"), "{err}");
+        assert!(!ran.load(Ordering::SeqCst), "rejected work must never run");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "cap rejection must be immediate: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            live.load(Ordering::SeqCst),
+            2,
+            "rejection must not consume a slot"
+        );
+        let t0 = std::time::Instant::now();
+        while live.load(Ordering::SeqCst) > 0 {
+            assert!(
+                t0.elapsed() < Duration::from_secs(10),
+                "abandoned helpers must be reaped when their work returns"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

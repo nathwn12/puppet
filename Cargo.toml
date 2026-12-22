@@ -1,6 +1,6 @@
 [package]
 name = "puppet"
-version = "9.0.1"
+version = "9.0.2"
 edition = "2021"
 license = "MIT"
 description = "Native-Rust Windows desktop-control MCP server over stdio: screenshot, windows, input, cursor."
@@ -18,10 +18,8 @@ windows-sys = { version = "0.101", features = [
   "Win32_Storage_Xps",
   "Win32_System_Com",
   "Win32_System_Diagnostics_Debug",
-  "Win32_System_LibraryLoader",
   "Win32_System_Threading",
   "Win32_UI_Accessibility",
-  "Win32_UI_Controls",
   "Win32_UI_HiDpi",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
@@ -34,15 +32,24 @@ windows = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Graphics_Direct3D",
   "Win32_Graphics_Direct3D11",
-  "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant",
-  "Win32_UI_Shell",
   "Win32_UI_Shell_PropertiesSystem",
 ] }
+
+[features]
+fixture = ["windows-sys/Win32_System_LibraryLoader", "windows-sys/Win32_UI_Controls"]
+
+[[bin]]
+name = "puppet_fixture_app"
+path = "src/bin/puppet_fixture_app.rs"
+required-features = ["fixture"]
+
+[dev-dependencies]
+puppet = { path = ".", features = ["fixture"] }
 
 # Fast inner loop. `line-tables-only` keeps file:line backtraces but drops
 # variable/type debuginfo. Measured (MSVC, this toolchain): dev PDB 11.7 ->
@@ -57,6 +64,16 @@ opt-level = 0                # already the default; keep it
 [profile.test]
 inherits = "dev"
 
-# No [profile.release] block: the release defaults are already the
-# build-time-friendly set (opt-level=3, codegen-units=16, lto=false,
-# panic="unwind", debug=false, strip="none").
+# Release size profile, measured on this crate (rustc 1.87.0, MSVC, cold
+# target dirs, vs the 2,134,528 B default on pre-Ash HEAD): opt-level="s"
+# alone 1,700,864 B (-20.3%); +fat LTO 1,441,792 B (-32.4%) with the hot
+# screenshot path (jpeg encode, the default fmt) at parity (19.7 vs 18.9 ms
+# median end-to-end stdio). opt-level="z" is smaller still but measurably
+# slower on the encode hot path, so "s" ships. strip="symbols" measured as
+# a no-op-to-negative on MSVC (+512..1,536 B), so it stays unset.
+# panic must stay "unwind": serve.rs catch_unwind turns a tool panic into
+# JSON-RPC -32603 for that call; panic="abort" would kill the server instead.
+[profile.release]
+opt-level = "s"
+lto = "fat"
+panic = "unwind"

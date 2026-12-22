@@ -48,6 +48,101 @@ pub fn forget_stale(hwnd: i64) {
     STALE.lock().unwrap().remove(&hwnd);
 }
 
+// stderr-only logger (stdout = JSON-RPC alone); level via PUPPET_LOG_LEVEL, default warn; write errors ignored (never panic a worker).
+pub(crate) mod log {
+    use std::fmt::Arguments;
+    use std::io::Write;
+    use std::sync::LazyLock;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[derive(Clone, Copy)]
+    enum Level {
+        Off,
+        Error,
+        Warn,
+        Info,
+        Debug,
+    }
+
+    impl Level {
+        fn rank(self) -> u8 {
+            match self {
+                Level::Off => 0,
+                Level::Error => 1,
+                Level::Warn => 2,
+                Level::Info => 3,
+                Level::Debug => 4,
+            }
+        }
+
+        fn as_str(self) -> &'static str {
+            match self {
+                Level::Off => "OFF",
+                Level::Error => "ERROR",
+                Level::Warn => "WARN",
+                Level::Info => "INFO",
+                Level::Debug => "DEBUG",
+            }
+        }
+    }
+
+    static MAX: LazyLock<Level> = LazyLock::new(|| match std::env::var("PUPPET_LOG_LEVEL") {
+        Ok(v) => match v.trim().to_ascii_lowercase().as_str() {
+            "off" => Level::Off,
+            "error" => Level::Error,
+            "info" => Level::Info,
+            "debug" => Level::Debug,
+            _ => Level::Warn,
+        },
+        Err(_) => Level::Warn,
+    });
+
+    pub(crate) fn warn(target: &str, args: Arguments<'_>) {
+        emit(Level::Warn, target, args);
+    }
+
+    fn emit(level: Level, target: &str, args: Arguments<'_>) {
+        if level.rank() > MAX.rank() {
+            return;
+        }
+        let message = args.to_string().replace(['\n', '\r'], " ");
+        let line = format!("{} {} {target} {message}\n", stamp(), level.as_str());
+        let mut stderr = std::io::stderr().lock();
+        let _ = stderr.write_all(line.as_bytes());
+        let _ = stderr.flush();
+    }
+
+    fn stamp() -> String {
+        let elapsed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let secs = elapsed.as_secs() as i64;
+        let days = secs.div_euclid(86_400);
+        let tod = secs.rem_euclid(86_400);
+        let (year, month, day) = civil_from_days(days);
+        format!(
+            "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+            tod / 3_600,
+            (tod % 3_600) / 60,
+            tod % 60,
+            elapsed.subsec_millis()
+        )
+    }
+
+    fn civil_from_days(days_in: i64) -> (i64, i64, i64) {
+        let days = days_in + 719_468;
+        let era = days.div_euclid(146_097);
+        let doe = days.rem_euclid(146_097);
+        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+        let year = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        (if month <= 2 { year + 1 } else { year }, month, day)
+    }
+}
+
 fn py_round_half_even(x: f64) -> f64 {
     if !x.is_finite() || x.abs() > 9.0e15 {
         return x;
@@ -115,14 +210,34 @@ fn input_type_of(v: &Value) -> &'static str {
     }
 }
 
+const IV_STR_PREFIX_CHARS: usize = 24;
+const IV_RENDER_MAX_CHARS: usize = 96;
+
+fn cap_rendered(s: String) -> String {
+    let n = s.chars().count();
+    if n <= IV_RENDER_MAX_CHARS {
+        return s;
+    }
+    let prefix: String = s.chars().take(IV_RENDER_MAX_CHARS).collect();
+    format!("{prefix}…({n} chars)")
+}
+
 fn render_iv(v: &Value) -> String {
     match v {
         Value::Null => "None".to_string(),
         Value::Bool(true) => "True".to_string(),
         Value::Bool(false) => "False".to_string(),
         Value::Number(n) => n.to_string(),
-        Value::String(s) => py_repr_str(s),
-        Value::Array(_) | Value::Object(_) => py_repr_value(v),
+        Value::String(s) => {
+            let n = s.chars().count();
+            if n <= IV_STR_PREFIX_CHARS {
+                py_repr_str(s)
+            } else {
+                let prefix: String = s.chars().take(IV_STR_PREFIX_CHARS).collect();
+                format!("{}…({n} chars)", py_repr_str(&prefix))
+            }
+        }
+        Value::Array(_) | Value::Object(_) => cap_rendered(py_repr_value(v)),
     }
 }
 
@@ -142,7 +257,14 @@ fn verr_text(tool: &str, errs: &[VErr]) -> String {
 }
 
 pub(crate) fn int_overflow_err(v: &Value) -> String {
-    format!("integer out of range: {v} does not fit in i64")
+    let rendered = match v {
+        Value::String(s) => py_repr_str(s),
+        other => other.to_string(),
+    };
+    format!(
+        "integer out of range: {} does not fit in i64",
+        cap_rendered(rendered)
+    )
 }
 
 pub(crate) fn is_int_overflow(v: &Value) -> bool {
@@ -538,7 +660,7 @@ fn missing_arg(_tool: &str, args: &Map<String, Value>, field: &str) -> VErr {
         loc: field.to_string(),
         msg: "Missing required argument".to_string(),
         typ: "missing_argument".to_string(),
-        iv: py_repr_value(&Value::Object(args.clone())),
+        iv: render_iv(&Value::Object(args.clone())),
         it: "dict".to_string(),
     }
 }
@@ -1398,6 +1520,52 @@ mod tests {
         assert_eq!(
             v.get("structuredContent"),
             Some(&json!({"ok": false, "error": "boom"}))
+        );
+    }
+
+    #[test]
+    fn validation_echo_is_capped() {
+        assert_eq!(render_iv(&json!("abc")), "'abc'");
+        let long = "x".repeat(200);
+        let iv = render_iv(&json!(long));
+        assert!(
+            iv.contains("(200 chars)"),
+            "long string keeps its count: {iv}"
+        );
+        assert!(
+            !iv.contains(&"x".repeat(50)),
+            "long string shows only a short prefix: {iv}"
+        );
+        let mut m = Map::new();
+        m.insert("text".to_string(), json!("y".repeat(500)));
+        let iv = render_iv(&Value::Object(m));
+        assert!(
+            iv.chars().count() <= IV_RENDER_MAX_CHARS + 16,
+            "container echo capped: {iv}"
+        );
+        assert!(
+            !iv.contains(&"y".repeat(100)),
+            "container echo must not carry the full text: {iv}"
+        );
+        let e = missing_arg(
+            "do",
+            json!({"text": "z".repeat(500)}).as_object().unwrap(),
+            "text",
+        );
+        assert!(
+            !e.iv.contains(&"z".repeat(100)),
+            "missing-arg echo capped: {}",
+            e.iv
+        );
+        let big = "9".repeat(300);
+        let msg = int_overflow_err(&json!(big));
+        assert!(
+            msg.contains("does not fit in i64"),
+            "overflow wording kept: {msg}"
+        );
+        assert!(
+            !msg.contains(&"9".repeat(150)),
+            "overflow literal capped: {msg}"
         );
     }
 
