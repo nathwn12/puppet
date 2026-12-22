@@ -230,10 +230,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/packed"
-          info="$(npm pack --json --pack-destination "$RUNNER_TEMP/packed" ./npm-stage)"
-          tgz="$RUNNER_TEMP/packed/$(node -p "JSON.parse(process.argv[1])[0].filename" "$info")"
-          tar -xzf "$tgz" -O package/engine-manifest.json > "$RUNNER_TEMP/packed/manifest.json"
+          mkdir -p packed-check
+          info="$(npm pack --json --pack-destination ./packed-check ./npm-stage)"
+          tgz="./packed-check/$(node -p "JSON.parse(process.argv[1])[0].filename" "$info")"
+          tar -xzf "$tgz" -O package/engine-manifest.json > packed-check/manifest.json
           node -e "
             const fs = require('fs');
             const packed = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
@@ -246,7 +246,7 @@ jobs:
               }
             }
             console.log('packaged manifest matches built assets: ' + built.runtime.archive.sha256.slice(0, 12) + '… / ' + built.runtime.server.sha256.slice(0, 12) + '…');
-          " "$RUNNER_TEMP/packed/manifest.json"
+          "packed-check/manifest.json"
       - name: assert runtime bundle rides in the npm tarball
         shell: bash
         run: |
