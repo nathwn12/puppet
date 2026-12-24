@@ -1,33 +1,104 @@
-<p align="center">
-  <img src="https://raw.githubusercontent.com/nathwn12/puppet/main/assets/icon.svg" width="120" height="120" alt="puppet icon" />
-</p>
+# Puppet Flash
 
-<h1 align="center">Puppet Flash</h1>
+Puppet Flash is a Windows MCP server that lets an agent list windows, read their controls, take screenshots, and act on one locked window, all in the background.
 
-<p align="center"><strong>Four tools. A 1,463,296-byte binary, measured locally (not a guarantee).</strong></p>
+[![npm version](https://img.shields.io/npm/v/puppet-mcp)](https://www.npmjs.com/package/puppet-mcp)
+[![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+![platform: windows x64](https://img.shields.io/badge/platform-windows--x64-2b3137?logo=windows&logoColor=white)
 
-<p align="center">
-  <a href="https://www.npmjs.com/package/puppet-mcp"><img src="https://img.shields.io/npm/v/puppet-mcp" alt="npm version" /></a>
-  <img src="https://img.shields.io/badge/platform-windows--64bit-2b3137?logo=windows&logoColor=white" alt="Platform" />
-  <img src="https://img.shields.io/badge/tools-4-brightgreen" alt="4 tools" />
-  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT" />
-</p>
+**Windows only.** It runs on Windows 10/11 x64 and nowhere else. The server name stays `puppet` and the binary stays `puppet.exe`; only the display title is Puppet Flash.
 
-**Windows only.** Puppet Flash drives the Windows desktop and runs on Windows 10/11 x64 - no other platform.
+## Quickstart
 
-The server name stays `puppet` and the binary stays `puppet.exe`. Only the display title is Puppet Flash.
+Check the launcher (Node 22.14 or newer required):
 
-## Install
+```sh
+npx -y puppet-mcp@9.0.2 --version
+```
 
-OpenCode adds a local stdio server in one command:
+```
+puppet-mcp 9.0.2
+```
+
+Check the pin without fetching anything:
+
+```sh
+npx -y puppet-mcp@9.0.2 --doctor
+```
+
+This prints the pinned manifest as JSON with `versionsMatch: true` and exits 0.
+
+Connect it to OpenCode:
 
 ```sh
 opencode mcp add puppet -- npx -y puppet-mcp
 ```
 
-Everything after `--` is the server command. Add `--global` to write the global config instead of the project config; add `--env key=value` (repeatable) for variables such as `PUPPET_UIA_TIMEOUT_MS`. OpenCode reloads config on save, so no restart is needed.
+Everything after `--` is the server command. Add `--global` for the global config instead of the project config, or `--env key=value` (repeatable) for variables such as `PUPPET_UIA_TIMEOUT_MS`. OpenCode reloads config on save, so no restart is needed. Any MCP client that speaks stdio can host the server the same way.
 
-To write the same entry yourself, edit the config file - `~/.config/opencode/opencode.jsonc` (Windows, macOS and Linux):
+## Example
+
+Ask the agent to list the visible windows, read the elements, capture the window, then act on the locked target:
+
+```js
+const windows = await list_windows();
+await screenshot({ target: { hwnd: windows[0].hwnd } });
+const els = await elements({ target: { hwnd: windows[0].hwnd } });
+await do({
+  target: { hwnd: windows[0].hwnd },
+  actions: [{ type: "invoke", element: "Install", expect_fp: els.elements[0].fp }]
+});
+```
+
+Every argument and typed error is in the [guide](docs/GUIDE.md).
+
+## Tools
+
+Four tools, each with an input and output schema:
+
+| Tool | What it does |
+| --- | --- |
+| `list_windows` | Visible top-level windows with hwnd, pid, exe, title, rects, and dpi. Read-only. |
+| `elements` | UI elements for one locked window, each with a ref and fingerprint (`fp`) for guarded actions. Zero pixels, no focus change. |
+| `screenshot` | One window or a screen region as JPEG with a coordinate map. The pointer is never in the pixels. |
+| `do` | Ordered batch of actions on one locked target: `invoke`, `click`, `type`, `key`, `set_value`, `move_window`, `resize_window`, `wait_for`. Element actions require `expect_fp`. |
+
+## Guarantees
+
+- **Background only.** The pointer never moves, the owner window never activates, and the clipboard is never touched. `SendInput`, `SetCursorPos`, `SetForegroundWindow`, and `mouse_event` have no call sites; `tests/no_steal.rs` pins that with a source scan.
+- **One locked target.** Acting tools resolve exactly one window and revalidate it before every action. An elevated window is refused with `uipi_blocked`, a vanished one with `target_gone`, a stale element with `stale_ref`. Nothing falls back to the foreground window.
+- **Clean stdio.** stdout carries protocol frames only; diagnostics go to stderr. The first real call provisions the pinned binary from the runtime zip bundled in the npm package, sha256-verified. A global package install is refused on purpose.
+
+## Proof
+
+| Check | Result | Reproduce |
+| --- | --- | --- |
+| npm package `puppet-mcp@9.0.2` | 630,447 bytes unpacked, 8 files | `npm view puppet-mcp@9.0.2 dist.unpackedSize dist.fileCount` |
+| `npx -y puppet-mcp@9.0.2 --version` | `puppet-mcp 9.0.2`, exit 0 | run it |
+| `npx -y puppet-mcp@9.0.2 --doctor` | `versionsMatch: true`, exit 0, no network | run it |
+
+## Layout
+
+- `src/` — the Rust server (`puppet.exe`): serving, target lock, UIA reads, capture.
+- `npm/` — the Node launcher (`bin/puppet-mcp.js`) and the pinned `engine-manifest.json`.
+- `docs/GUIDE.md` — the full tool contract: selectors, actions, caps, and errors.
+- `tests/` — conformance tests and the no-steal source scan.
+
+## Development
+
+Rust 1.87 is pinned by `rust-toolchain.toml`; Node 22.14 or newer runs the npm launcher and the docs gate. Run `cargo test --locked` for the inner loop and `node docs-check.mjs --strict` for the docs gate. The full local gate, build commands, and release lane live in [CONTRIBUTING](CONTRIBUTING.md).
+
+## Requirements
+
+- Windows 10/11 x64.
+- Node 22.14 or newer, for the `npx` launcher.
+- An MCP client that speaks stdio.
+- The server cannot drive an elevated window, reach a UAC prompt, or restore a minimized one; each is a typed error.
+
+<details>
+<summary>Install by writing the config file yourself</summary>
+
+Edit `~/.config/opencode/opencode.jsonc` (Windows, macOS and Linux):
 
 ```jsonc
 {
@@ -45,54 +116,12 @@ To write the same entry yourself, edit the config file - `~/.config/opencode/ope
 
 Config values accept `{env:USERPROFILE}` / `{env:HOME}` expansion; that is config syntax, not shell expansion.
 
-Verify the install:
+</details>
 
-```sh
-opencode mcp list                  # lists the configured servers
-npx -y puppet-mcp --doctor         # checks the pin, performs no fetch, exits 0
-```
+<details>
+<summary>Configuration</summary>
 
-The client spawns npx, which runs the bundled binary and speaks newline-delimited JSON-RPC 2.0 on stdio. stdout carries protocol frames only; diagnostics go to stderr. A global package install is refused on purpose; the server belongs in the client's process tree. The first real call provisions the pinned binary from the runtime zip bundled in the npm package, sha256-verified. Each version tag also refreshes the rolling `latest` GitHub Release.
-
-## Use it
-
-Ask the agent to list the visible windows, read the elements, capture the window, then act on the locked target:
-
-```js
-const windows = await list_windows();
-await screenshot({ target: { hwnd: windows[0].hwnd } });
-const els = await elements({ target: { hwnd: windows[0].hwnd } });
-await do({
-  target: { hwnd: windows[0].hwnd },
-  actions: [{ type: "invoke", element: "Install", expect_fp: els.elements[0].fp }]
-});
-```
-
-Acting tools lock one target and revalidate it before every action. Input aimed at an elevated window is refused with `uipi_blocked`, a vanished target with `target_gone`, and a stale element with `stale_ref`. Every argument and typed error is in the [guide](https://github.com/nathwn12/puppet/blob/main/docs/GUIDE.md).
-
-## Tools
-
-Four tools, each with an input and output schema:
-
-- `list_windows` - visible top-level windows with hwnd, pid, exe, title, rects, and dpi. Read-only.
-- `elements` - structured UI elements for one locked window, each with a ref and fingerprint (`fp`) for guarded actions. Optional `role`, `name`, `visible` and `region` filters page the filtered sequence over the unfiltered walk cache. Zero pixels, no focus change.
-- `screenshot` - one window or a screen region as jpeg (quality 80, max 800 px by default, hard cap 1280 px; jpeg is the parity default, explicit png is opt-in at about 31% more) with a compact coordinate map. Optional `element`+`expect_fp` crops to one control and refuses a stale or offscreen one with a typed error. No activation; the pointer is never in the pixels.
-- `do` - an ordered batch of lite actions against one locked target: `invoke`, `click`, `type`, `key`, `set_value`, `move_window`, `resize_window`, `wait_for`. Element actions require `expect_fp`; a stale fingerprint refuses with `stale_ref`. `set_value` is in the schema but always refuses with `background_unavailable` naming the element. Its UIA provider may take the foreground. `type` on an element refuses the same way. Optional `compact:true` returns a short confirmation per action and leaves the default output unchanged.
-
-Nothing falls back to the foreground window. The pointer never moves, the owner window never activates, and the clipboard is never touched.
-
-## Compatibility
-
-Any MCP client that speaks stdio can host the server, on Windows. The launcher needs Node 22.14 or newer; the server is a native Windows x64 binary.
-
-- Dual-era MCP: legacy `initialize` (2025-11-25 and 2025-06-18) keeps working. Modern clients use per-request `_meta` version 2026-07-28 with `server/discover`; an unknown modern version returns `-32022` with the supported and requested versions.
-- Capabilities advertise tools only. There are no prompts, resources, logging, roots, sampling, or elicitation capabilities; those methods return `-32601`.
-- The `do` batch uses UIA patterns first, then posted window messages, so it works with controls that expose automation patterns and windows that accept only messages.
-- UIA reads fall back to Win32 child enumeration when automation is unavailable.
-
-## Configure it
-
-No flag serves MCP over stdio. The launcher also takes `--doctor`, `--print-manifest`, `--version` and `--help`.
+No flag serves MCP over stdio. The launcher also takes `--doctor`, `--print-manifest`, `--version`, and `--help`.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
@@ -100,54 +129,36 @@ No flag serves MCP over stdio. The launcher also takes `--doctor`, `--print-mani
 | `PUPPET_UIA_TIMEOUT_MS` | `5000` | Deadline for one bounded UIA operation, clamped to 50..120000. |
 | `PUPPET_CAPTURE_TIMEOUT_MS` | `10000` | Deadline for one `PrintWindow` capture, clamped to 50..120000. |
 
-Raise the UIA deadline for a slow target. Add this to the `puppet` entry from Install, or pass `--env PUPPET_UIA_TIMEOUT_MS=15000` to `opencode mcp add`:
+To raise the UIA deadline for a slow target, add `"environment": { "PUPPET_UIA_TIMEOUT_MS": "15000" }` to the `puppet` entry, or pass `--env PUPPET_UIA_TIMEOUT_MS=15000` to `opencode mcp add`.
 
-```jsonc
-"environment": { "PUPPET_UIA_TIMEOUT_MS": "15000" }
-```
+</details>
 
-**Breaking changes.**
-The Puppet Flash stripdown removes surface. Removed:
+<details>
+<summary>Compatibility</summary>
 
-- Tools: `cursor`, `window`, `diff`.
-- The hidden-desktop mode (`desktop:"hidden"`, `background`, `background_args`).
-- The skills extension (`skills/list`, `skills/get`, `resources/list`, `resources/read`) and the `resources` capability.
-- `do` long-tail verbs: `drag`, `scroll`, `down`, `up`, `hotkey`, `focus_window`, `wait`, `clipboard_get`, `clipboard_set`, and `wait_for` kinds `pixel` and `stable`. Removed verbs refuse with `unsupported_verb`.
-- `screenshot` arguments `display` and `elements`; a bare screenshot now needs a `window`, `target`, or `region`.
-- `list_windows` argument `include_app_ids`; window entries no longer carry `appId` or `elevated`.
+- Dual-era MCP: legacy `initialize` (2025-11-25 and 2025-06-18) keeps working. Modern clients use per-request `_meta` version 2026-07-28 with `server/discover`; an unknown modern version returns `-32022` with the supported and requested versions.
+- Capabilities advertise tools only. There are no prompts, resources, logging, roots, sampling, or elicitation capabilities; those methods return `-32601`.
+- The `do` batch uses UIA patterns first, then posted window messages, so it works with controls that expose automation patterns and windows that accept only messages.
+- UIA reads fall back to Win32 child enumeration when automation is unavailable.
 
-Migrations:
+</details>
 
-- Coordinates come from the screenshot coordinate map (`source` + `scale`), or from `elements` rects. The `cursor` tool is gone; read the pointer position from a screenshot result if you need it.
-- Move or resize a window with `do` actions `move_window` and `resize_window` on a locked target.
-- Compare two frames with two screenshots and compare them yourself; the `diff` tool is gone.
+<details>
+<summary>Breaking changes in the Puppet Flash stripdown</summary>
 
-## Requirements
+Removed: the `cursor`, `window`, and `diff` tools; the hidden-desktop mode (`desktop:"hidden"`, `background`, `background_args`); the skills extension (`skills/list`, `skills/get`, `resources/list`, `resources/read`) and the `resources` capability; the `do` verbs `drag`, `scroll`, `down`, `up`, `hotkey`, `focus_window`, `wait`, `clipboard_get`, and `clipboard_set`, plus `wait_for` kinds `pixel` and `stable` (removed verbs refuse with `unsupported_verb`); the `screenshot` arguments `display` and `elements` (a bare screenshot now needs a `window`, `target`, or `region`); and the `list_windows` argument `include_app_ids` (window entries no longer carry `appId` or `elevated`).
 
-- Node 22.14 or newer, for the `npx` launcher.
-- An MCP client that speaks stdio.
-- The first run provisions the pinned server from the bundled runtime zip and verifies its sha256. It installs nothing system-wide.
-- The server cannot drive an elevated window, reach a UAC prompt, or restore a minimized one; each is a typed error.
+Migrations: coordinates come from the screenshot coordinate map (`source` + `scale`) or from `elements` rects; move or resize a window with the `do` actions `move_window` and `resize_window` on a locked target; compare two frames with two screenshots and compare them yourself.
 
-Windows support is stated at the top of this file; see the [guide](https://github.com/nathwn12/puppet/blob/main/docs/GUIDE.md) for the tool contract. Development, the test gate and the release lane live in [CONTRIBUTING](https://github.com/nathwn12/puppet/blob/main/CONTRIBUTING.md).
-
-## Development
-
-Rust 1.87 (pinned by `rust-toolchain.toml`); Node 22.14 or newer runs the npm launcher and the docs gate. Run `cargo test --locked` for the inner loop and `node docs-check.mjs --strict` for the docs gate; the full local gate, build commands and release lane live in [CONTRIBUTING](https://github.com/nathwn12/puppet/blob/main/CONTRIBUTING.md).
-
-## Status
-
-**Active** - maintained, issues welcome.
+</details>
 
 ## Links
 
 - [Issues](https://github.com/nathwn12/puppet/issues)
 - [Releases](https://github.com/nathwn12/puppet/releases)
-- [Guide](https://github.com/nathwn12/puppet/blob/main/docs/GUIDE.md)
-- [Headless desktop (removed)](https://github.com/nathwn12/puppet/blob/main/docs/HEADLESS.md)
-- [Publishing](https://github.com/nathwn12/puppet/blob/main/docs/PUBLISHING.md)
-- [Contributing](https://github.com/nathwn12/puppet/blob/main/CONTRIBUTING.md)
-- [Third-party notices](https://github.com/nathwn12/puppet/blob/main/THIRD-PARTY-NOTICES.md)
-- [MIT](https://github.com/nathwn12/puppet/blob/main/LICENSE)
+- [Guide](docs/GUIDE.md)
+- [Publishing](docs/PUBLISHING.md)
+- [Contributing](CONTRIBUTING.md)
+- [Third-party notices](THIRD-PARTY-NOTICES.md)
 
-<p align="center"><sub>Built by nathwn12</sub></p>
+MIT — see [LICENSE](LICENSE). Built by nathwn12.
