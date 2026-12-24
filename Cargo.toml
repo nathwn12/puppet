@@ -50,6 +50,7 @@ required-features = ["fixture"]
 
 [dev-dependencies]
 puppet = { path = ".", features = ["fixture"] }
+tear-pbt = { git = "https://github.com/anomalyco/tear", tag = "v0.4.0" }
 
 [profile.dev]
 debug = "line-tables-only"   # MSRV 1.71 for string values
