@@ -1,7 +1,7 @@
 name: automerge-docs
 
 on:
-  pull_request_target: # zizmor: ignore[dangerous-triggers] -- API-only file list; no PR checkout; native auto-merge still gates on checks and reviews
+  pull_request: # API-only file list; no PR checkout; pull_request_target is blocked by default on public repos
     types: [opened, synchronize, reopened, labeled, ready_for_review]
 
 permissions:
@@ -43,7 +43,7 @@ jobs:
           echo "automerge-docs: docs-only ($(printf '%s\n' "$files" | wc -l) file(s))"
 
       - name: Arm squash auto-merge
-        if: steps.changed.outputs.docs_only == 'true'
+        if: steps.changed.outputs.docs_only == 'true' && github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_URL: ${{ github.event.pull_request.html_url }}
