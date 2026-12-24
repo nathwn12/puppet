@@ -17,17 +17,6 @@
 
 The server name stays `puppet` and the binary stays `puppet.exe`. Only the display title is Puppet Flash.
 
-## Tools
-
-Four tools, each with an input and output schema:
-
-- `list_windows` - visible top-level windows with hwnd, pid, exe, title, rects, and dpi. Read-only.
-- `elements` - structured UI elements for one locked window, each with a ref and fingerprint (`fp`) for guarded actions. Optional `role`, `name`, `visible` and `region` filters page the filtered sequence over the unfiltered walk cache. Zero pixels, no focus change.
-- `screenshot` - one window or a screen region as jpeg (quality 80, max 800 px by default, hard cap 1280 px; jpeg is the parity default, explicit png is opt-in at about 31% more) with a compact coordinate map. Optional `element`+`expect_fp` crops to one control and refuses a stale or offscreen one with a typed error. No activation; the pointer is never in the pixels.
-- `do` - an ordered batch of lite actions against one locked target: `invoke`, `click`, `type`, `key`, `set_value`, `move_window`, `resize_window`, `wait_for`. Element actions require `expect_fp`; a stale fingerprint refuses with `stale_ref`. `set_value` is in the schema but always refuses with `background_unavailable` naming the element. Its UIA provider may take the foreground. `type` on an element refuses the same way. Optional `compact:true` returns a short confirmation per action and leaves the default output unchanged.
-
-Nothing falls back to the foreground window. The pointer never moves, the owner window never activates, and the clipboard is never touched.
-
 ## Install
 
 OpenCode adds a local stdio server in one command:
@@ -38,7 +27,7 @@ opencode mcp add puppet -- npx -y puppet-mcp
 
 Everything after `--` is the server command. Add `--global` to write the global config instead of the project config; add `--env key=value` (repeatable) for variables such as `PUPPET_UIA_TIMEOUT_MS`. OpenCode reloads config on save, so no restart is needed.
 
-To write the same entry yourself, edit the config file - Windows `%USERPROFILE%\.config\opencode\opencode.jsonc`, macOS/Linux `~/.config/opencode/opencode.jsonc`:
+To write the same entry yourself, edit the config file - `~/.config/opencode/opencode.jsonc` (Windows, macOS and Linux):
 
 ```jsonc
 {
@@ -81,6 +70,17 @@ await do({
 
 Acting tools lock one target and revalidate it before every action. Input aimed at an elevated window is refused with `uipi_blocked`, a vanished target with `target_gone`, and a stale element with `stale_ref`. Every argument and typed error is in the [guide](https://github.com/nathwn12/puppet/blob/main/docs/GUIDE.md).
 
+## Tools
+
+Four tools, each with an input and output schema:
+
+- `list_windows` - visible top-level windows with hwnd, pid, exe, title, rects, and dpi. Read-only.
+- `elements` - structured UI elements for one locked window, each with a ref and fingerprint (`fp`) for guarded actions. Optional `role`, `name`, `visible` and `region` filters page the filtered sequence over the unfiltered walk cache. Zero pixels, no focus change.
+- `screenshot` - one window or a screen region as jpeg (quality 80, max 800 px by default, hard cap 1280 px; jpeg is the parity default, explicit png is opt-in at about 31% more) with a compact coordinate map. Optional `element`+`expect_fp` crops to one control and refuses a stale or offscreen one with a typed error. No activation; the pointer is never in the pixels.
+- `do` - an ordered batch of lite actions against one locked target: `invoke`, `click`, `type`, `key`, `set_value`, `move_window`, `resize_window`, `wait_for`. Element actions require `expect_fp`; a stale fingerprint refuses with `stale_ref`. `set_value` is in the schema but always refuses with `background_unavailable` naming the element. Its UIA provider may take the foreground. `type` on an element refuses the same way. Optional `compact:true` returns a short confirmation per action and leaves the default output unchanged.
+
+Nothing falls back to the foreground window. The pointer never moves, the owner window never activates, and the clipboard is never touched.
+
 ## Compatibility
 
 Any MCP client that speaks stdio can host the server, on Windows. The launcher needs Node 22.14 or newer; the server is a native Windows x64 binary.
@@ -106,8 +106,7 @@ Raise the UIA deadline for a slow target. Add this to the `puppet` entry from In
 "environment": { "PUPPET_UIA_TIMEOUT_MS": "15000" }
 ```
 
-## Breaking changes
-
+**Breaking changes.**
 The Puppet Flash stripdown removes surface. Removed:
 
 - Tools: `cursor`, `window`, `diff`.
@@ -131,6 +130,10 @@ Migrations:
 - The server cannot drive an elevated window, reach a UAC prompt, or restore a minimized one; each is a typed error.
 
 Windows support is stated at the top of this file; see the [guide](https://github.com/nathwn12/puppet/blob/main/docs/GUIDE.md) for the tool contract. Development, the test gate and the release lane live in [CONTRIBUTING](https://github.com/nathwn12/puppet/blob/main/CONTRIBUTING.md).
+
+## Development
+
+Rust 1.87 (pinned by `rust-toolchain.toml`); Node 22.14 or newer runs the npm launcher and the docs gate. Run `cargo test --locked` for the inner loop and `node docs-check.mjs --strict` for the docs gate; the full local gate, build commands and release lane live in [CONTRIBUTING](https://github.com/nathwn12/puppet/blob/main/CONTRIBUTING.md).
 
 ## Status
 
