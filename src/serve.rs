@@ -18,7 +18,6 @@ use std::time::{Duration, Instant};
 
 const WORKER_COUNT: usize = 4;
 const MAX_IN_FLIGHT: usize = 8;
-// Wait bounds: pump polls client_dead every CLIENT_POLL_INTERVAL (notices half-open disconnect with idle stdin); EOF drain <= EOF_DRAIN_TIMEOUT=2s (pinned by tests/concurrency.rs); input-lock wait >300s burst budget so a legitimate holder releases first.
 const CLIENT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const EOF_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -1006,7 +1005,6 @@ fn pump<R: BufRead + Send + 'static, W: Write + Send + 'static>(
         }
     });
     let sink_ref: &Mutex<W> = &sink;
-    // Exit codes: 0 = clean EOF after drain; 1 = stdout write failure on either path (test-pinned).
     let mut exit_code: i32 = 0;
     loop {
         if client_dead.load(Ordering::SeqCst) {
@@ -1015,7 +1013,6 @@ fn pump<R: BufRead + Send + 'static, W: Write + Send + 'static>(
         }
         let line = match line_rx.recv_timeout(CLIENT_POLL_INTERVAL) {
             Ok(line) => line,
-            // Idle stdin: recheck client_dead instead of blocking (half-open disconnect).
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => break,
         };
@@ -1056,7 +1053,6 @@ fn pump<R: BufRead + Send + 'static, W: Write + Send + 'static>(
             break;
         }
     }
-    // Stop intake, drain in-flight <= EOF_DRAIN_TIMEOUT, flush, return; stragglers abandoned at exit (in-process RAII, no OS hooks).
     drop(tx);
     let drain_deadline = Instant::now() + EOF_DRAIN_TIMEOUT;
     while in_flight.load(Ordering::SeqCst) > 0 && Instant::now() < drain_deadline {
@@ -1161,7 +1157,6 @@ mod tests {
         }
     }
 
-    // Yields buffered lines, then blocks reads until gate opens (idle stdin = half-open).
     struct GateReader {
         inner: std::io::Cursor<Vec<u8>>,
         fill_calls: Arc<AtomicUsize>,
@@ -1221,7 +1216,6 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
-        // Gate shut, stdin open: pump polls client_dead, must drain + exit 1 with no EOF.
         let code = done_rx
             .recv_timeout(Duration::from_secs(10))
             .expect("pump must exit on half-open disconnect without stdin EOF");

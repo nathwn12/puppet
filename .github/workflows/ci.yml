@@ -1,15 +1,3 @@
-# nathwn12 house CI - one shape, adapted to puppet.
-# Required context from main protection: `build`. That name is now the
-# aggregator job at the bottom: it needs every parallel leg and fails if any
-# leg fails, so the protected context stays exactly `build`.
-# Specialised steps kept: gitleaks and the payload-vs-schema conformance test.
-# Scope comes from the GitHub API (fetch-depth: 1); docs-only changes skip
-# steps in every leg, never the trigger, so the check still reports green.
-# Speed shape (2026-12-12): the three independent suites run as parallel jobs
-# instead of one sequential job, so wall time is the slowest leg, not the sum.
-# `cargo check` is gone: `cargo clippy --all-targets` already type-checks every
-# target. The envelope conformance test no longer gets its own cargo
-# invocation: it is one test target inside the release test run below.
 name: ci
 
 on:
@@ -25,7 +13,6 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  # Never cancel a push run: it is the run that tests main.
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 env:
@@ -176,8 +163,6 @@ jobs:
         with:
           key: ci-test-1.87.0
           cache-on-failure: true
-      # Includes the envelope_truth conformance target (payload vs own
-      # outputSchema); none of its tests match the live_ skips below.
       - name: test (blocking; display-dependent tests filtered)
         if: steps.scope.outputs.code == 'true'
         run: cargo test --release --locked -- --skip shot::tests::live_ --skip burst::tests::live_ --skip target::tests::live_ --skip serve::tests::elements_live_
@@ -262,8 +247,10 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
-      - name: derive release notes
+      - name: derive release version
         shell: bash
+        env:
+          SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           node scripts/derive-release.mjs --json > "$RUNNER_TEMP/derive.json"
@@ -272,21 +259,25 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME does not name the derived version v$version"
             exit 1
           fi
-          node scripts/derive-release.mjs --changelog --notes-out dist/release-notes.md
-      - name: create the GitHub Release
+          mkdir -p dist
+          subject="$(git log -1 --format=%s "$SHA")"
+          date="$(git log -1 --format=%cs "$SHA")"
+          printf '# puppet %s\n\n- Latest: %s (%s)\n- Date: %s\n' "$version" "$subject" "${SHA:0:7}" "$date" > dist/release-notes.md
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: upsert the GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "GitHub Release $tag already exists; leaving unchanged"
-            exit 0
-          fi
-          if [ -s dist/release-notes.md ]; then
-            gh release create "$tag" --title "$tag" --notes-file dist/release-notes.md
+          if gh release view latest >/dev/null 2>&1; then
+            gh release edit latest --title "puppet $VERSION" --notes-file dist/release-notes.md
           else
-            gh release create "$tag" --title "$tag" --generate-notes
+            gh release create latest --title "puppet $VERSION" --notes-file dist/release-notes.md --target "$SHA"
           fi
-          echo "created GitHub Release $tag"
+          shopt -s nullglob
+          assets=(dist/release-assets/*)
+          if [ ${#assets[@]} -gt 0 ]; then
+            gh release upload latest "${assets[@]}" --clobber
+          fi

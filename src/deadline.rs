@@ -7,7 +7,6 @@ pub(crate) const UIA_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const CAPTURE_TIMEOUT: Duration = Duration::from_secs(10);
 const MIN_TIMEOUT: Duration = Duration::from_millis(50);
 const MAX_TIMEOUT: Duration = Duration::from_secs(120);
-// Cap live helpers: timed-out helpers run detached; past cap, fail fast instead of spawning more.
 const MAX_LIVE_HELPERS: usize = 16;
 static LIVE_HELPERS: LazyLock<Arc<AtomicUsize>> = LazyLock::new(|| Arc::new(AtomicUsize::new(0)));
 
@@ -155,7 +154,6 @@ where
             "error: internal: could not start the {op} helper thread: too many live helper threads ({cap} cap); the target may be wedged, retry shortly"
         ));
     }
-    // Reap live slot on every helper exit path (return, unwind, spawn failure).
     let tracker = HelperTracker(live);
     let token = crate::cancel::current_token();
     let (tx, rx) = mpsc::channel::<T>();
@@ -191,7 +189,6 @@ where
         }
         let now = std::time::Instant::now();
         if now >= deadline {
-            // Detached on purpose (deadline fired); tracker counts it live until return; capped + reaped.
             drop(handle);
             return Err(timeout_text(f, op, limit));
         }

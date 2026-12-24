@@ -13,11 +13,9 @@ const MAX_CLICK_COUNT: i64 = 100;
 
 pub const BURST_MAX_ACTIONS: usize = 256;
 
-// Runtime mirrors of schema bounds (TOOL_DO maxLength; resize ceiling).
 const SET_VALUE_TEXT_MAX_CHARS: usize = 1_048_576;
 const RESIZE_MAX_DIMENSION: i32 = 32768;
 
-// Cap wait_for winner pages: bounds a churning target whose winner never appears.
 const WF_WINNER_MAX_PAGES: usize = 200;
 
 pub const BURST_BUDGET: std::time::Duration = std::time::Duration::from_secs(300);

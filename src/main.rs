@@ -48,7 +48,6 @@ pub fn forget_stale(hwnd: i64) {
     STALE.lock().unwrap().remove(&hwnd);
 }
 
-// stderr-only logger (stdout = JSON-RPC alone); level via PUPPET_LOG_LEVEL, default warn; write errors ignored (never panic a worker).
 pub(crate) mod log {
     use std::fmt::Arguments;
     use std::io::Write;

@@ -34,8 +34,8 @@ granular token), and locally npm >= 11.5.1 with Node >= 22.14.0
    server runtime bundle, and fills `engine-manifest.json` with hashes
    computed from the REAL artifacts. The tag is created immediately before
    `npm publish`. This workflow creates no GitHub Release page: on a `v*` tag
-   push the CI workflow creates that page independently, with the derived
-   changelog section as its notes. Its `npm publish` step FAILS on the very
+   push the CI workflow upserts the one rolling `latest` GitHub Release
+   independently, with the latest commit and date as its notes. Its `npm publish` step FAILS on the very
    first release (no trusted publisher yet) — expected, not a problem.
    Nothing reaches npm. A rerun is resumable: if the registry already serves
    this version from the same commit (`gitHead` matches), publish is skipped
@@ -80,8 +80,9 @@ granular token), and locally npm >= 11.5.1 with Node >= 22.14.0
 
 6. Ongoing. Every release dispatch (and every `v*` tag push) creates one tag
    and one npm publish, always from the same derived version and commit. The
-   GitHub Release page comes from the CI workflow on the tag push, never from
-   the npm workflow, and the two never wait on each other. Never
+   single rolling `latest` GitHub Release comes from the CI workflow on the
+   tag push, never from the npm workflow, and the two never wait on each
+   other. Never
    `npm publish` by hand again, and never publish anything but the
    workflow-staged package.
 

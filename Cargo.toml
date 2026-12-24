@@ -51,26 +51,14 @@ required-features = ["fixture"]
 [dev-dependencies]
 puppet = { path = ".", features = ["fixture"] }
 
-# Fast inner loop. `line-tables-only` keeps file:line backtraces but drops
-# variable/type debuginfo. Measured (MSVC, this toolchain): dev PDB 11.7 ->
-# 6.1 MB (-48.0 %); dev target dir 170 -> 142 MB. Wall-clock effect: none
-# measurable - this is a disk/I-O/staging win.
 [profile.dev]
 debug = "line-tables-only"   # MSRV 1.71 for string values
-incremental = true           # already the default; stated so nobody "optimises" it away
-opt-level = 0                # already the default; keep it
+incremental = true
+opt-level = 0
 
-# `test` inherits `dev`, so `cargo test` gets the same treatment.
 [profile.test]
 inherits = "dev"
 
-# Release size profile, measured on this crate (rustc 1.87.0, MSVC, cold
-# target dirs, vs the 2,134,528 B default on pre-Ash HEAD): opt-level="s"
-# alone 1,700,864 B (-20.3%); +fat LTO 1,441,792 B (-32.4%) with the hot
-# screenshot path (jpeg encode, the default fmt) at parity (19.7 vs 18.9 ms
-# median end-to-end stdio). opt-level="z" is smaller still but measurably
-# slower on the encode hot path, so "s" ships. strip="symbols" measured as
-# a no-op-to-negative on MSVC (+512..1,536 B), so it stays unset.
 # panic must stay "unwind": serve.rs catch_unwind turns a tool panic into
 # JSON-RPC -32603 for that call; panic="abort" would kill the server instead.
 [profile.release]

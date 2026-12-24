@@ -6,8 +6,6 @@
 
 <p align="center"><strong>Four tools. A 1,463,296-byte binary, measured locally (not a guarantee).</strong></p>
 
-Measured on a release build: 1,463,296 bytes is the file length of <code>target/release/puppet.exe</code>, a local measurement and not a guarantee.
-
 <p align="center">
   <a href="https://www.npmjs.com/package/puppet-mcp"><img src="https://img.shields.io/npm/v/puppet-mcp" alt="npm version" /></a>
   <img src="https://img.shields.io/badge/platform-windows--64bit-2b3137?logo=windows&logoColor=white" alt="Platform" />
@@ -65,7 +63,7 @@ opencode mcp list                  # lists the configured servers
 npx -y puppet-mcp --doctor         # checks the pin, performs no fetch, exits 0
 ```
 
-The client spawns npx, which runs the bundled binary and speaks newline-delimited JSON-RPC 2.0 on stdio. stdout carries protocol frames only; diagnostics go to stderr. A global package install is refused on purpose; the server belongs in the client's process tree. The first real call provisions the pinned binary from the runtime zip bundled in the npm package, sha256-verified; npm is the release, so no GitHub Release page is needed.
+The client spawns npx, which runs the bundled binary and speaks newline-delimited JSON-RPC 2.0 on stdio. stdout carries protocol frames only; diagnostics go to stderr. A global package install is refused on purpose; the server belongs in the client's process tree. The first real call provisions the pinned binary from the runtime zip bundled in the npm package, sha256-verified. Each version tag also refreshes the rolling `latest` GitHub Release.
 
 ## Use it
 
