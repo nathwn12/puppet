@@ -241,6 +241,28 @@ mod tests {
         assert_eq!(parse_limit(Some("999999999"), CAPTURE_TIMEOUT), MAX_TIMEOUT);
     }
 
+    #[tear_pbt::test]
+    fn parse_limit_always_clamps_to_timeout_band() {
+        use tear_pbt::prelude::*;
+        let input = gens::tuple((gens::u64_range(0..=200_000), gens::bool()));
+        property(input, |cx, (ms, padded)| {
+            cx.collect(if padded { "padded" } else { "plain" });
+            let raw = if padded {
+                format!(" {ms} ")
+            } else {
+                ms.to_string()
+            };
+            let got = parse_limit(Some(&raw), UIA_TIMEOUT);
+            prop_assert!(
+                got >= MIN_TIMEOUT && got <= MAX_TIMEOUT,
+                "clamp_bound: parse_limit({raw:?}) = {got:?} outside 50ms..=120s"
+            );
+            let want = Duration::from_millis(ms.clamp(50, 120_000));
+            prop_assert_eq!(got, want, "clamp_value");
+        })
+        .check();
+    }
+
     #[test]
     fn timeout_text_names_code_deadline_cause_and_recovery() {
         let t = timeout_text(Family::Capture, "capture_window", Duration::from_secs(10));
