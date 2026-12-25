@@ -98,6 +98,9 @@ jobs:
           fi
           echo "CI build check-run green for $sha"
       - uses: dtolnay/rust-toolchain@4b54d2ecfeb0fc349341b7929a580d09d9e2479b # 1.87.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release-1.87.0
       - name: build
         run: cargo build --release --locked
       - name: test
