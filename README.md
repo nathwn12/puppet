@@ -8,6 +8,8 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/puppet-mcp"><img src="https://img.shields.io/npm/v/puppet-mcp" alt="npm version" /></a>
+  <a href="https://github.com/nathwn12/puppet/actions/workflows/ci.yml"><img src="https://github.com/nathwn12/puppet/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <img src="https://img.shields.io/badge/language-Rust-dea584?logo=rust&logoColor=white" alt="Rust" />
   <img src="https://img.shields.io/badge/platform-windows--64bit-2b3137?logo=windows&logoColor=white" alt="Platform" />
   <img src="https://img.shields.io/badge/tools-4-brightgreen" alt="4 tools" />
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT" />
@@ -16,6 +18,23 @@
 **Windows only.** Puppet Flash drives the Windows desktop and runs on Windows 10/11 x64 - no other platform.
 
 The server name stays `puppet` and the binary stays `puppet.exe`. Only the display title is Puppet Flash.
+
+**[Quick Start](#quick-start) · [Tools](#tools) · [Install](#install) · [Use it](#use-it) · [Compatibility](#compatibility) · [Configure it](#configure-it) · [Requirements](#requirements) · [License](#license)**
+
+## Quick Start
+
+```sh
+opencode mcp add puppet -- npx -y puppet-mcp
+npx -y puppet-mcp --doctor   # checks the pin, performs no fetch, exits 0
+```
+
+| Problem | Puppet Flash |
+| --- | --- |
+| Driving a desktop app steals focus and moves your pointer | **Background-first** — UIA patterns, then posted messages; the pointer never moves and the owner window never activates |
+| Coordinate clicks break when the UI shifts | **Guarded element actions** — every element carries a fingerprint (`expect_fp`); a stale ref refuses with a typed error instead of clicking the wrong thing |
+| Screenshots that show your cursor and steal the foreground | **Evidence without activation** — `PrintWindow` capture, pointer never in the pixels, even for occluded windows |
+
+Four tools: `list_windows`, `elements`, `screenshot`, and `do` — see [Tools](#tools) below.
 
 ## Tools
 
@@ -135,6 +154,10 @@ Windows support is stated at the top of this file; see the [guide](https://githu
 ## Status
 
 **Active** - maintained, issues welcome.
+
+## License
+
+MIT. See [LICENSE](LICENSE). Third-party notices are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Links
 
