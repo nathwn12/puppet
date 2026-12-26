@@ -23,6 +23,8 @@ on:
 concurrency:
   group: release-${{ github.repository }}
   cancel-in-progress: false
+env:
+  CARGO_BUILD_JOBS: '4'
 jobs:
   release:
     name: build + tag + npm publish
@@ -101,10 +103,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: release-1.87.0
-      - name: build
-        run: cargo build --release --locked
+          cache-on-failure: true
       - name: test
         run: cargo test --release --locked -- --skip live_
+      - name: build
+        run: cargo build --profile dist --locked
       - name: close the changelog section
         shell: bash
         run: node scripts/derive-release.mjs --changelog --notes-out dist/release-notes.md
@@ -117,7 +120,7 @@ jobs:
           $stage = "dist\puppet-$tag-windows-x86_64"
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
           $bundleFiles = @('puppet.exe', 'LICENSE', 'README.md', 'THIRD-PARTY-NOTICES.md')
-          Copy-Item target\release\puppet.exe, LICENSE, README.md, THIRD-PARTY-NOTICES.md -Destination $stage
+          Copy-Item target\dist\puppet.exe, LICENSE, README.md, THIRD-PARTY-NOTICES.md -Destination $stage
           foreach ($f in $bundleFiles) {
             if (-not (Test-Path -LiteralPath (Join-Path $stage $f))) { throw "runtime bundle is missing $f" }
           }
@@ -151,7 +154,7 @@ jobs:
           if ($man.serverVersion -ne $ver) { throw "manifest serverVersion $($man.serverVersion) != derived version $ver" }
           if ($man.package -ne 'puppet-mcp') { throw "manifest package $($man.package) != puppet-mcp" }
           $bundle = "puppet-$tag-windows-x86_64.zip"
-          $server = Get-Item -LiteralPath target\release\puppet.exe
+          $server = Get-Item -LiteralPath target\dist\puppet.exe
           $man.runtime.archive.name = $bundle
           $man.runtime.archive.sha256 = Get-Sha "dist\$bundle"
           $man.runtime.archive.size = (Get-Item -LiteralPath "dist\$bundle").Length
@@ -207,7 +210,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          node scripts/conformance-check.mjs --exe target\release\puppet.exe
+          node scripts/conformance-check.mjs --exe target\dist\puppet.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-package

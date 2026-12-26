@@ -52,7 +52,7 @@ required-features = ["fixture"]
 puppet = { path = ".", features = ["fixture"] }
 
 [profile.dev]
-debug = "line-tables-only"   # MSRV 1.71 for string values
+debug = 0
 incremental = true
 opt-level = 0
 
@@ -62,6 +62,20 @@ inherits = "dev"
 # panic must stay "unwind": serve.rs catch_unwind turns a tool panic into
 # JSON-RPC -32603 for that call; panic="abort" would kill the server instead.
 [profile.release]
-opt-level = "s"
+lto = false
+codegen-units = 32
+incremental = true
+opt-level = 3
+strip = "symbols"
+debug = 0
+panic = "unwind"
+
+[profile.dist]
+inherits = "release"
 lto = "fat"
+codegen-units = 1
+incremental = false
+opt-level = "s"
+strip = false
+debug = 0
 panic = "unwind"

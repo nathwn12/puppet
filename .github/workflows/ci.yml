@@ -17,6 +17,7 @@ concurrency:
 
 env:
   CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '4'
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -161,7 +162,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.scope.outputs.code == 'true'
         with:
-          key: ci-test-1.87.0
+          key: ci-test-fast-1.87.0
           cache-on-failure: true
       - name: test (blocking; display-dependent tests filtered)
         if: steps.scope.outputs.code == 'true'
@@ -214,11 +215,14 @@ jobs:
           toolchain: 1.87.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ci-1.87.0
+          key: ci-test-fast-1.87.0
       - name: env-dependent suites (advisory)
         env:
           PUPPET_LIVE_DESKTOP: '1'
-        run: cargo test --release --locked
+        run: |
+          cargo test --release --locked --bin puppet live_
+          cargo test --release --locked --bin puppet elements_live_
+          cargo test --release --locked --test fixture_caps --test no_steal --test p3b_elements --test p3c_perception --test p4a_monitor --test p4b_input --test p4c_patterns --test timeout_bound
       - name: report
         if: always()
         shell: bash
@@ -227,7 +231,7 @@ jobs:
         run: |
           {
             echo "### Advisory env-dependent suites"
-            echo "PUPPET_LIVE_DESKTOP=1 cargo test --release --locked"
+            echo "PUPPET_LIVE_DESKTOP=1 cargo test --release --locked --bin puppet live_ (+ elements_live_ and env-gated integration suites)"
             echo "Result: $RESULT"
           } >> "$GITHUB_STEP_SUMMARY"
 
