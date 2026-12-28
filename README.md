@@ -159,6 +159,10 @@ Windows support is stated at the top of this file; see the [guide](https://githu
 
 MIT. See [LICENSE](LICENSE). Third-party notices are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
+## Building with Whizzler (optional)
+
+Whizzler is a drop-in cargo replacement (same Cargo.toml/lock, per-build revert `--codegen llvm`): `whizzler +nightly-2026-11-13 build --release`.
+
 ## Links
 
 - [Issues](https://github.com/nathwn12/puppet/issues)
