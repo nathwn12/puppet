@@ -4,7 +4,7 @@
 
 <h1 align="center">Puppet Flash</h1>
 
-<p align="center"><strong>Four tools. A 1,463,296-byte binary, measured locally (not a guarantee).</strong></p>
+<p align="center"><strong>Four tools. A 1,459,200-byte binary, measured locally (not a guarantee).</strong></p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/puppet-mcp"><img src="https://img.shields.io/npm/v/puppet-mcp" alt="npm version" /></a>

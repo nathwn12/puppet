@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Comment/doc purge: stripped prose comments (workflows, TOML, Rust; safety/mirror warnings and the Cargo panic-unwind note kept), trimmed README/PUBLISHING, thinned this changelog, and made the CI GitHub Release job upsert the rolling `latest` release (latest commit/date body) instead of one release per version tag. npm version tags unchanged.
+- Docs: refreshed the locally measured dist binary size to 1,459,200 bytes after the dist profile rebuild (footprint measurement only; no runtime change).
 
 ## [9.0.2] - 2026-12-22
 
