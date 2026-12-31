@@ -171,7 +171,6 @@ jobs:
         if: steps.scope.outputs.code == 'true'
         shell: bash
         run: |
-          cargo build --release --locked
           node scripts/mcp-conformance.mjs --bin target/release/puppet.exe
 
   build:
