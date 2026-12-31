@@ -4,7 +4,7 @@
 
 <h1 align="center">Puppet Flash</h1>
 
-<p align="center"><strong>Four tools. A 1,459,200-byte binary, measured locally (not a guarantee).</strong></p>
+<p align="center"><strong>Drive Windows apps background-first with four MCP tools that leave your pointer and focus alone.</strong></p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/puppet-mcp"><img src="https://img.shields.io/npm/v/puppet-mcp" alt="npm version" /></a>
@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT" />
 </p>
 
-**Windows only.** Puppet Flash drives the Windows desktop and runs on Windows 10/11 x64 - no other platform.
+**Windows 10/11 x64 only.**
 
 The server name stays `puppet` and the binary stays `puppet.exe`. Only the display title is Puppet Flash.
 
@@ -25,7 +25,7 @@ The server name stays `puppet` and the binary stays `puppet.exe`. Only the displ
 
 ```sh
 opencode mcp add puppet -- npx -y puppet-mcp
-npx -y puppet-mcp --doctor   # checks the pin, performs no fetch, exits 0
+npx -y puppet-mcp --doctor   # launcher reports the pin without fetching the engine and exits 0
 ```
 
 | Problem | Puppet Flash |
@@ -79,7 +79,7 @@ Verify the install:
 
 ```sh
 opencode mcp list                  # lists the configured servers
-npx -y puppet-mcp --doctor         # checks the pin, performs no fetch, exits 0
+npx -y puppet-mcp --doctor         # launcher reports the pin without fetching the engine and exits 0
 ```
 
 The client spawns npx, which runs the bundled binary and speaks newline-delimited JSON-RPC 2.0 on stdio. stdout carries protocol frames only; diagnostics go to stderr. A global package install is refused on purpose; the server belongs in the client's process tree. The first real call provisions the pinned binary from the runtime zip bundled in the npm package, sha256-verified. Each version tag also refreshes the rolling `latest` GitHub Release.
@@ -88,15 +88,7 @@ The client spawns npx, which runs the bundled binary and speaks newline-delimite
 
 Ask the agent to list the visible windows, read the elements, capture the window, then act on the locked target:
 
-```js
-const windows = await list_windows();
-await screenshot({ target: { hwnd: windows[0].hwnd } });
-const els = await elements({ target: { hwnd: windows[0].hwnd } });
-await do({
-  target: { hwnd: windows[0].hwnd },
-  actions: [{ type: "invoke", element: "Install", expect_fp: els.elements[0].fp }]
-});
-```
+> **Illustrative MCP sequence.** Call `list_windows` and choose the intended window by title and process. Pass its `hwnd` to `screenshot` and `elements`. Find the intended Install button and confirm it is invokable. If the match is missing or ambiguous, stop. Otherwise, call `do` on the same target with an `invoke` action. Use that button's `ref` as `element` and its `fp` as `expect_fp`.
 
 Acting tools lock one target and revalidate it before every action. Input aimed at an elevated window is refused with `uipi_blocked`, a vanished target with `target_gone`, and a stale element with `stale_ref`. Every argument and typed error is in the [guide](https://github.com/nathwn12/puppet/blob/main/docs/GUIDE.md).
 
