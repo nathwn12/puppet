@@ -145,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "puppet"
-version = "9.0.3"
+version = "9.1.0"
 dependencies = [
  "base64",
  "jpeg-encoder",
