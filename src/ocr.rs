@@ -155,13 +155,23 @@ static WATCHERS: LazyLock<Mutex<HashMap<String, Arc<WatcherEntry>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static NEXT_WATCHER: AtomicU64 = AtomicU64::new(0);
 
-fn ocr_timeout_limit() -> Duration {
-    let ms = std::env::var("PUPPET_OCR_TIMEOUT_MS")
-        .ok()
-        .and_then(|raw| raw.trim().parse::<u64>().ok())
+fn parse_ocr_timeout(raw: Option<&str>) -> Duration {
+    let ms = raw
+        .and_then(|s| s.trim().parse::<u64>().ok())
         .map(|ms| ms.clamp(OCR_TIMEOUT_MIN_MS, OCR_TIMEOUT_MAX_MS))
         .unwrap_or(OCR_TIMEOUT_DEFAULT_MS);
     Duration::from_millis(ms)
+}
+
+fn ocr_timeout_limit() -> Duration {
+    parse_ocr_timeout(std::env::var("PUPPET_OCR_TIMEOUT_MS").ok().as_deref())
+}
+
+fn recognition_timeout_error(limit: Duration) -> String {
+    format!(
+        "error: ocr_timeout: OCR recognition did not return within {}ms; the worker may be stuck on a previous frame",
+        limit.as_millis()
+    )
 }
 
 pub fn frame_hash(img: &Img) -> String {
@@ -245,8 +255,25 @@ fn truncate_chars(s: &str, max: usize) -> (String, bool) {
     (s.chars().take(max).collect(), true)
 }
 
+pub fn finalize_ocr_data(
+    text: String,
+    text_angle: Option<f64>,
+    line_total: usize,
+    lines: Vec<LineData>,
+    word_truncated: bool,
+) -> OcrData {
+    let truncated = word_truncated || line_total > lines.len();
+    normalize_data(OcrData {
+        text,
+        lines,
+        text_angle,
+        truncated,
+    })
+}
+
 pub fn normalize_data(mut data: OcrData) -> OcrData {
-    let (text, mut truncated) = truncate_chars(&data.text, MAX_OCR_TEXT_CHARS);
+    let (text, text_truncated) = truncate_chars(&data.text, MAX_OCR_TEXT_CHARS);
+    let mut truncated = data.truncated || text_truncated;
     data.text = text;
     if data.lines.len() > MAX_OCR_LINES {
         data.lines.truncate(MAX_OCR_LINES);
@@ -463,10 +490,7 @@ fn recognize_wait(
         }
         let now = Instant::now();
         if now >= deadline {
-            return Err(format!(
-                "error: ocr_timeout: OCR recognition did not return within {}ms; the worker may be stuck on a previous frame",
-                timeout.as_millis()
-            ));
+            return Err(recognition_timeout_error(timeout));
         }
         let slice = Duration::from_millis(10).min(deadline - now);
         match reply_rx.recv_timeout(slice) {
@@ -697,7 +721,9 @@ fn recognize_with_engine(engine: &OcrEngine, img: &Img) -> Result<OcrData, Strin
     let n = lines_view
         .Size()
         .map_err(|e| format!("error: ocr_unavailable: cannot size native OCR lines: {e}"))?;
+    let line_total = n as usize;
     let mut lines = Vec::new();
+    let mut word_truncated = false;
     for i in 0..n.min(MAX_OCR_LINES as u32) {
         let line = lines_view
             .GetAt(i)
@@ -709,6 +735,9 @@ fn recognize_with_engine(engine: &OcrEngine, img: &Img) -> Result<OcrData, Strin
         let wn = words_view.Size().map_err(|e| {
             format!("error: ocr_unavailable: cannot size native OCR words for line {i}: {e}")
         })?;
+        if wn as usize > MAX_OCR_WORDS_PER_LINE {
+            word_truncated = true;
+        }
         let mut words = Vec::new();
         for j in 0..wn.min(MAX_OCR_WORDS_PER_LINE as u32) {
             let word = words_view.GetAt(j).map_err(|e| {
@@ -737,12 +766,13 @@ fn recognize_with_engine(engine: &OcrEngine, img: &Img) -> Result<OcrData, Strin
         .map(|h| h.to_string_lossy())
         .unwrap_or_default();
     let text_angle = result.TextAngle().ok().and_then(|a| a.Value().ok());
-    Ok(OcrData {
+    Ok(finalize_ocr_data(
         text,
-        lines,
         text_angle,
-        truncated: false,
-    })
+        line_total,
+        lines,
+        word_truncated,
+    ))
 }
 
 fn validate_region_for_ocr(region: [i64; 4]) -> Result<(), String> {
@@ -998,57 +1028,79 @@ fn watcher_loop(lock: TargetLock, entry: Arc<WatcherEntry>) {
                 break;
             }
         };
-        {
-            let mut live = entry.shared.live.lock().unwrap_or_else(|p| p.into_inner());
-            live.frames_seen = live.frames_seen.saturating_add(1);
-        }
-        let hash = frame_hash(&img);
-        if last_hash.as_deref() == Some(hash.as_str()) {
-            let mut live = entry.shared.live.lock().unwrap_or_else(|p| p.into_inner());
-            live.skipped_frames = live.skipped_frames.saturating_add(1);
-        } else {
-            let img_w = img.w;
-            let img_h = img.h;
-            let outcome = match recognize_wait(
+        let step = process_watcher_frame(&entry, img, &mut last_hash, |img| {
+            recognize_wait(
                 img,
                 entry.language.clone(),
                 ocr_timeout_limit(),
                 None,
                 Some(&entry.stop),
-            ) {
-                Ok(o) => o,
-                Err(e) => {
-                    if !entry.stop.load(Ordering::SeqCst) {
-                        fail_watcher(&entry, &e);
-                    }
-                    break;
+            )
+        });
+        match step {
+            Ok(FrameStep::Continue) => {}
+            Ok(FrameStep::Stop) => break,
+            Err(e) => {
+                if !entry.stop.load(Ordering::SeqCst) {
+                    fail_watcher(&entry, &e);
                 }
-            };
-            match outcome {
-                RecognitionOutcome::Stopped | RecognitionOutcome::Cancelled => break,
-                RecognitionOutcome::Done(data, _info) => {
-                    if entry.stop.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    let mut live = entry.shared.live.lock().unwrap_or_else(|p| p.into_inner());
-                    live.seq = live.seq.saturating_add(1);
-                    live.ocr_runs = live.ocr_runs.saturating_add(1);
-                    let rec = Record {
-                        seq: live.seq,
-                        frame_hash: hash.clone(),
-                        width: img_w,
-                        height: img_h,
-                        captured_ms: now_ms(),
-                        data,
-                    };
-                    push_record(&mut live.ring, entry.ring_size, rec);
-                    entry.shared.cv.notify_all();
-                }
+                break;
             }
-            last_hash = Some(hash);
         }
         if !sleep_until_interval(&entry) {
             break;
+        }
+    }
+}
+
+enum FrameStep {
+    Continue,
+    Stop,
+}
+
+fn process_watcher_frame<F>(
+    entry: &WatcherEntry,
+    img: Img,
+    last_hash: &mut Option<String>,
+    recognize: F,
+) -> Result<FrameStep, String>
+where
+    F: FnOnce(Img) -> Result<RecognitionOutcome, String>,
+{
+    {
+        let mut live = entry.shared.live.lock().unwrap_or_else(|p| p.into_inner());
+        live.frames_seen = live.frames_seen.saturating_add(1);
+    }
+    let hash = frame_hash(&img);
+    if last_hash.as_deref() == Some(hash.as_str()) {
+        let mut live = entry.shared.live.lock().unwrap_or_else(|p| p.into_inner());
+        live.skipped_frames = live.skipped_frames.saturating_add(1);
+        return Ok(FrameStep::Continue);
+    }
+    let img_w = img.w;
+    let img_h = img.h;
+    match recognize(img)? {
+        RecognitionOutcome::Stopped | RecognitionOutcome::Cancelled => Ok(FrameStep::Stop),
+        RecognitionOutcome::Done(data, _info) => {
+            if entry.stop.load(Ordering::SeqCst) {
+                return Ok(FrameStep::Stop);
+            }
+            let mut live = entry.shared.live.lock().unwrap_or_else(|p| p.into_inner());
+            live.seq = live.seq.saturating_add(1);
+            live.ocr_runs = live.ocr_runs.saturating_add(1);
+            let rec = Record {
+                seq: live.seq,
+                frame_hash: hash.clone(),
+                width: img_w,
+                height: img_h,
+                captured_ms: now_ms(),
+                data,
+            };
+            push_record(&mut live.ring, entry.ring_size, rec);
+            entry.shared.cv.notify_all();
+            drop(live);
+            *last_hash = Some(hash);
+            Ok(FrameStep::Continue)
         }
     }
 }
@@ -1156,7 +1208,17 @@ pub fn dispatch_ocr(args: &OcrArgs) -> String {
     }
 }
 
+fn watcher_capacity_error() -> String {
+    format!("error: bad_action: too many armed ocr watchers (max {MAX_WATCHERS}); stop one first")
+}
+
 fn do_watch(args: &OcrArgs) -> String {
+    {
+        let map = WATCHERS.lock().unwrap_or_else(|p| p.into_inner());
+        if map.len() >= MAX_WATCHERS {
+            return crate::err_result_text(&watcher_capacity_error());
+        }
+    }
     if args.target.is_none() && args.window.is_none() {
         return crate::err_result_text(
             "error: target_required: ocr watch needs target or window (per-window watcher)",
@@ -1204,9 +1266,7 @@ fn do_watch(args: &OcrArgs) -> String {
     {
         let mut map = WATCHERS.lock().unwrap_or_else(|p| p.into_inner());
         if map.len() >= MAX_WATCHERS {
-            return crate::err_result_text(&format!(
-                "error: bad_action: too many armed ocr watchers (max {MAX_WATCHERS}); stop one first"
-            ));
+            return crate::err_result_text(&watcher_capacity_error());
         }
         map.insert(id.clone(), entry.clone());
     }
@@ -1301,6 +1361,11 @@ fn do_wait_for(args: &OcrArgs) -> String {
             });
             return crate::err_result_text(&err);
         }
+        if live.status == "stopped" {
+            return crate::err_result_text(&format!(
+                "error: bad_action: ocr watcher '{id}' was stopped before a new result arrived; arm a new watch to resume"
+            ));
+        }
         let now = Instant::now();
         if now >= deadline {
             return crate::err_result_text(&format!(
@@ -1375,8 +1440,62 @@ fn do_list() -> String {
 mod tests {
     use super::*;
 
+    static WATCHER_TEST_LOCK: Mutex<()> = Mutex::new(());
+    static ENV_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn watcher_test_guard() -> std::sync::MutexGuard<'static, ()> {
+        WATCHER_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn env_test_guard() -> std::sync::MutexGuard<'static, ()> {
+        ENV_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     fn img(w: i32, h: i32, px: Vec<u8>) -> Img {
         Img { w, h, px }
+    }
+
+    fn fake_entry(id: &str, seq_id: u64, ring_size: usize) -> Arc<WatcherEntry> {
+        Arc::new(WatcherEntry {
+            id: id.to_string(),
+            seq_id,
+            hwnd: 0,
+            pid: 0,
+            exe: "x.exe".to_string(),
+            title: "t".to_string(),
+            region: None,
+            language: None,
+            interval_ms: 1000,
+            ring_size,
+            stop: Arc::new(AtomicBool::new(false)),
+            shared: Arc::new(WatcherShared {
+                live: Mutex::new(WatcherLive::new()),
+                cv: Condvar::new(),
+            }),
+        })
+    }
+
+    fn install_watcher(entry: &Arc<WatcherEntry>) {
+        WATCHERS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(entry.id.clone(), entry.clone());
+    }
+
+    fn remove_watcher(id: &str) {
+        WATCHERS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(id);
+    }
+
+    fn parse_error(out: &str) -> String {
+        let v: Value = serde_json::from_str(out).expect("dispatch payload is JSON");
+        assert_eq!(v["isError"], Value::from(true), "{out}");
+        v["structuredContent"]["error"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
     }
 
     #[test]
@@ -1472,6 +1591,126 @@ mod tests {
         assert_eq!(out.text.chars().count(), MAX_OCR_TEXT_CHARS);
         assert_eq!(out.lines.len(), MAX_OCR_LINES);
         assert_eq!(out.lines[0].words.len(), MAX_OCR_WORDS_PER_LINE);
+        let keeps = normalize_data(OcrData {
+            text: "short".to_string(),
+            lines: vec![],
+            text_angle: None,
+            truncated: true,
+        });
+        assert!(
+            keeps.truncated,
+            "normalize must preserve an earlier cap flag"
+        );
+    }
+
+    #[test]
+    fn production_finalize_marks_dropped_lines_and_words_as_truncated() {
+        let capped_lines = vec![
+            LineData {
+                text: "kept".to_string(),
+                words: vec![],
+            };
+            MAX_OCR_LINES
+        ];
+        let dropped_lines = finalize_ocr_data(
+            "kept".to_string(),
+            None,
+            MAX_OCR_LINES + 3,
+            capped_lines,
+            false,
+        );
+        assert!(dropped_lines.truncated);
+        assert_eq!(dropped_lines.lines.len(), MAX_OCR_LINES);
+        let dropped_words = finalize_ocr_data(
+            "kept".to_string(),
+            None,
+            1,
+            vec![LineData {
+                text: "kept".to_string(),
+                words: vec![WordData {
+                    text: "w".to_string(),
+                    rect: [0.0, 0.0, 1.0, 1.0],
+                }],
+            }],
+            true,
+        );
+        assert!(dropped_words.truncated);
+        let plain = finalize_ocr_data(
+            "kept".to_string(),
+            Some(0.0),
+            1,
+            vec![LineData {
+                text: "kept".to_string(),
+                words: vec![],
+            }],
+            false,
+        );
+        assert!(!plain.truncated);
+    }
+
+    #[test]
+    fn watcher_loop_step_skips_ocr_on_identical_frame_hash() {
+        let entry = fake_entry("ocr-skip", 1, 4);
+        let mut last_hash = None;
+        let mut calls = 0usize;
+        let fake_recognize = |calls: &mut usize| {
+            *calls += 1;
+            Ok(RecognitionOutcome::Done(
+                OcrData {
+                    text: "frame".to_string(),
+                    lines: vec![],
+                    text_angle: None,
+                    truncated: false,
+                },
+                EngineInfo {
+                    language: "test".to_string(),
+                    languages: vec!["test".to_string()],
+                    max_image_dimension: 0,
+                    fallback: false,
+                },
+            ))
+        };
+        let step = process_watcher_frame(
+            &entry,
+            img(2, 1, vec![1, 2, 3, 4, 5, 6]),
+            &mut last_hash,
+            |_i| fake_recognize(&mut calls),
+        )
+        .expect("first frame");
+        assert!(matches!(step, FrameStep::Continue));
+        assert_eq!(calls, 1);
+        let step = process_watcher_frame(
+            &entry,
+            img(2, 1, vec![1, 2, 3, 4, 5, 6]),
+            &mut last_hash,
+            |_i| fake_recognize(&mut calls),
+        )
+        .expect("skipped frame");
+        assert!(matches!(step, FrameStep::Continue));
+        assert_eq!(calls, 1, "identical frame hash must skip OCR");
+        {
+            let live = entry.shared.live.lock().unwrap();
+            assert_eq!(live.frames_seen, 2);
+            assert_eq!(live.skipped_frames, 1);
+            assert_eq!(live.ocr_runs, 1);
+            assert_eq!(live.seq, 1);
+            assert_eq!(live.ring.len(), 1);
+        }
+        let step = process_watcher_frame(
+            &entry,
+            img(2, 1, vec![1, 2, 3, 4, 5, 7]),
+            &mut last_hash,
+            |_i| fake_recognize(&mut calls),
+        )
+        .expect("changed frame");
+        assert!(matches!(step, FrameStep::Continue));
+        assert_eq!(calls, 2);
+        let live = entry.shared.live.lock().unwrap();
+        assert_eq!(live.frames_seen, 3);
+        assert_eq!(live.skipped_frames, 1);
+        assert_eq!(live.ocr_runs, 2);
+        assert_eq!(live.seq, 2);
+        assert_eq!(live.ring.len(), 2);
     }
 
     #[test]
@@ -1534,6 +1773,7 @@ mod tests {
 
     #[test]
     fn missing_ids_and_unknown_actions_are_typed() {
+        let _g = watcher_test_guard();
         let args = base_args("latest");
         let err = require_id(&args, "latest").unwrap_err();
         assert!(err.starts_with("error: bad_action:"), "{err}");
@@ -1556,23 +1796,7 @@ mod tests {
 
     #[test]
     fn watcher_summary_and_latest_roundtrip_shape() {
-        let entry = Arc::new(WatcherEntry {
-            id: "ocr-test".to_string(),
-            seq_id: 0,
-            hwnd: 0,
-            pid: 0,
-            exe: "x.exe".to_string(),
-            title: "t".to_string(),
-            region: None,
-            language: None,
-            interval_ms: 1000,
-            ring_size: 2,
-            stop: Arc::new(AtomicBool::new(false)),
-            shared: Arc::new(WatcherShared {
-                live: Mutex::new(WatcherLive::new()),
-                cv: Condvar::new(),
-            }),
-        });
+        let entry = fake_entry("ocr-test", 0, 2);
         {
             let mut live = entry.shared.live.lock().unwrap();
             push_record(
@@ -1604,10 +1828,156 @@ mod tests {
     }
 
     #[test]
-    fn recognition_timeout_env_is_clamped() {
+    fn ocr_timeout_env_is_read_clamped_and_mapped_to_error() {
         assert_eq!(
-            OCR_TIMEOUT_DEFAULT_MS.clamp(OCR_TIMEOUT_MIN_MS, OCR_TIMEOUT_MAX_MS),
-            OCR_TIMEOUT_DEFAULT_MS
+            parse_ocr_timeout(None),
+            Duration::from_millis(OCR_TIMEOUT_DEFAULT_MS)
         );
+        assert_eq!(
+            parse_ocr_timeout(Some("not-a-number")),
+            Duration::from_millis(OCR_TIMEOUT_DEFAULT_MS)
+        );
+        assert_eq!(parse_ocr_timeout(Some("")), Duration::from_millis(15000));
+        assert_eq!(parse_ocr_timeout(Some(" 250 ")), Duration::from_millis(250));
+        assert_eq!(
+            parse_ocr_timeout(Some("0")),
+            Duration::from_millis(OCR_TIMEOUT_MIN_MS)
+        );
+        assert_eq!(
+            parse_ocr_timeout(Some("999999999")),
+            Duration::from_millis(OCR_TIMEOUT_MAX_MS)
+        );
+        let _g = env_test_guard();
+        let prior = std::env::var("PUPPET_OCR_TIMEOUT_MS").ok();
+        std::env::set_var("PUPPET_OCR_TIMEOUT_MS", "250");
+        assert_eq!(ocr_timeout_limit(), Duration::from_millis(250));
+        std::env::set_var("PUPPET_OCR_TIMEOUT_MS", "999999999");
+        assert_eq!(
+            ocr_timeout_limit(),
+            Duration::from_millis(OCR_TIMEOUT_MAX_MS)
+        );
+        std::env::set_var("PUPPET_OCR_TIMEOUT_MS", "junk");
+        assert_eq!(
+            ocr_timeout_limit(),
+            Duration::from_millis(OCR_TIMEOUT_DEFAULT_MS)
+        );
+        match prior {
+            Some(v) => std::env::set_var("PUPPET_OCR_TIMEOUT_MS", v),
+            None => std::env::remove_var("PUPPET_OCR_TIMEOUT_MS"),
+        }
+        let msg = recognition_timeout_error(Duration::from_millis(250));
+        assert!(msg.starts_with("error: ocr_timeout:"), "{msg}");
+        assert!(msg.contains("250ms"), "{msg}");
+    }
+
+    #[test]
+    fn wait_for_times_out_with_typed_ocr_timeout() {
+        let _g = watcher_test_guard();
+        let id = "ocr-test-timeout";
+        let entry = fake_entry(id, 1, 2);
+        install_watcher(&entry);
+        let mut wait = base_args("wait_for");
+        wait.id = Some(id.to_string());
+        wait.timeout_ms = 120;
+        let started = Instant::now();
+        let out = dispatch_ocr(&wait);
+        let elapsed = started.elapsed();
+        remove_watcher(id);
+        let err = parse_error(&out);
+        assert!(elapsed >= Duration::from_millis(90), "{elapsed:?}");
+        assert!(elapsed < Duration::from_millis(1500), "{elapsed:?}");
+        assert!(err.starts_with("error: ocr_timeout:"), "{err}");
+        assert!(err.contains("wait_for"), "{err}");
+    }
+
+    #[test]
+    fn wait_for_wakes_promptly_when_watcher_is_stopped() {
+        let _g = watcher_test_guard();
+        let id = "ocr-test-stop";
+        let entry = fake_entry(id, 2, 2);
+        install_watcher(&entry);
+        let mut wait = base_args("wait_for");
+        wait.id = Some(id.to_string());
+        wait.timeout_ms = 3000;
+        let started = Instant::now();
+        let handle = std::thread::spawn(move || dispatch_ocr(&wait));
+        std::thread::sleep(Duration::from_millis(150));
+        let mut stop = base_args("stop");
+        stop.id = Some(id.to_string());
+        let stop_out = dispatch_ocr(&stop);
+        let stop_v: Value = serde_json::from_str(&stop_out).unwrap();
+        assert_eq!(stop_v["isError"], Value::from(false), "{stop_out}");
+        assert_eq!(
+            stop_v["structuredContent"]["watcher"]["status"],
+            Value::from("stopped")
+        );
+        let stopped_at = Instant::now();
+        let out = handle.join().expect("wait_for thread");
+        let after_stop = stopped_at.elapsed();
+        assert!(
+            after_stop < Duration::from_millis(1000),
+            "wait_for took {after_stop:?} after stop"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(2000),
+            "wait_for did not wake before its 3000ms deadline: {:?}",
+            started.elapsed()
+        );
+        let err = parse_error(&out);
+        assert!(err.starts_with("error: bad_action:"), "{err}");
+        assert!(err.contains("stopped"), "{err}");
+    }
+
+    #[test]
+    fn wait_for_honours_cancellation_token_promptly() {
+        let _g = watcher_test_guard();
+        let id = "ocr-test-cancel";
+        let entry = fake_entry(id, 3, 2);
+        install_watcher(&entry);
+        let token = Arc::new(AtomicBool::new(false));
+        let thread_token = token.clone();
+        let mut wait = base_args("wait_for");
+        wait.id = Some(id.to_string());
+        wait.timeout_ms = 3000;
+        let handle = std::thread::spawn(move || {
+            crate::cancel::set_current(thread_token);
+            let out = dispatch_ocr(&wait);
+            crate::cancel::clear_current();
+            out
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        let cancelled_at = Instant::now();
+        token.store(true, Ordering::SeqCst);
+        let out = handle.join().expect("wait_for cancellation thread");
+        let after_cancel = cancelled_at.elapsed();
+        remove_watcher(id);
+        assert!(
+            after_cancel < Duration::from_millis(1000),
+            "wait_for cancellation took {after_cancel:?}"
+        );
+        let err = parse_error(&out);
+        assert!(err.starts_with("error: cancelled:"), "{err}");
+    }
+
+    #[test]
+    fn watcher_registry_caps_at_sixteen_blockingly() {
+        let _g = watcher_test_guard();
+        {
+            let mut map = WATCHERS.lock().unwrap_or_else(|p| p.into_inner());
+            map.clear();
+            for i in 0..MAX_WATCHERS {
+                let id = format!("ocr-cap-{i}");
+                map.insert(id.clone(), fake_entry(&id, i as u64, 2));
+            }
+        }
+        let out = dispatch_ocr(&base_args("watch"));
+        {
+            let mut map = WATCHERS.lock().unwrap_or_else(|p| p.into_inner());
+            map.clear();
+        }
+        let err = parse_error(&out);
+        assert!(err.starts_with("error: bad_action:"), "{err}");
+        assert!(err.contains("too many armed ocr watchers"), "{err}");
+        assert!(err.contains(&MAX_WATCHERS.to_string()), "{err}");
     }
 }

@@ -143,7 +143,7 @@ Migrations:
 - The first run provisions the pinned server from the bundled runtime zip and verifies its sha256. It installs nothing system-wide.
 - The server cannot drive an elevated window, reach a UAC prompt, or restore a minimized one; each is a typed error.
 - Native OCR uses the OCR language packs already installed in Windows; it never downloads models. With no recognizer installed, `ocr` returns `ocr_unavailable`.
-- Measured dist `puppet.exe` footprint with the OCR tool (LTO, size optimization, symbol stripping): 1,491,968 bytes.
+- Measured dist `puppet.exe` footprint with the OCR tool (LTO, size optimization, symbol stripping): 1,492,992 bytes.
 
 Windows support is stated at the top of this file; see the [guide](https://github.com/nathwn12/puppet/blob/main/docs/GUIDE.md) for the tool contract. Development, the test gate and the release lane live in [CONTRIBUTING](https://github.com/nathwn12/puppet/blob/main/CONTRIBUTING.md).
 

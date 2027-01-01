@@ -19,10 +19,10 @@ The toolchain is pinned by `rust-toolchain.toml` (Rust 1.87). The local gate mir
 ```sh
 cargo fmt --all --check
 cargo clippy --all-targets --locked -- -D warnings
-cargo check --locked
-cargo test --release --locked -- --skip shot::tests::live_
+cargo test --profile ci --locked -- --skip shot::tests::live_ --skip burst::tests::live_ --skip target::tests::live_ --skip serve::tests::elements_live_
 node docs-check.mjs --strict
-node scripts/conformance-check.mjs --exe target/release/puppet.exe
+node scripts/mcp-conformance.mjs --bin target/ci/puppet.exe
+node scripts/conformance-check.mjs --exe target/ci/puppet.exe
 ```
 
 `cargo test --locked` is the shorter inner loop. `PUPPET_LIVE_DESKTOP=1` enables the live-gated tests, which skip cleanly without it. The hidden-desktop mode was removed; [docs/HEADLESS.md](docs/HEADLESS.md) keeps a removal note.
@@ -36,4 +36,4 @@ node scripts/check-release-workflow.mjs
 
 ## CI
 
-CI runs `fmt`, `clippy`, `docs-check`, `gitleaks`, `cargo check`, the payload-vs-schema conformance binary and the MCP protocol conformance script on a Windows runner. A change that only touches Markdown, `docs/` or `LICEN[CS]E` skips the compile steps but still reports green. The env-dependent suites are advisory on pull requests and never block a merge.
+CI runs `fmt`, `clippy`, `docs-check`, `gitleaks`, the `ci` profile blocking test suite and the MCP protocol conformance script on a Windows runner. A change that only touches Markdown, `docs/` or `LICEN[CS]E` skips the compile steps but still reports green. The env-dependent suites are advisory on pull requests and never block a merge.

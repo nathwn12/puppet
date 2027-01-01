@@ -378,7 +378,8 @@ Actions:
   record or `null`.
 - `wait_for` blocks until a ring record with `seq > since_seq` (default: current `seq`)
   arrives, then returns `{ watcher, result, available:true, waited_ms }`. It is cancellable,
-  returns a stopped watcher's error, and times out with `ocr_timeout`.
+  wakes promptly with a typed `bad_action` if the watcher is explicitly stopped before a
+  new result, returns an errored watcher's error, and times out with `ocr_timeout`.
 - `stop` disarms and removes the watcher, returning `{ stopped:true, watcher }`.
 - `list` returns `{ watchers, count }` sorted by watcher creation order.
 
