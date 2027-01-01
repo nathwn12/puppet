@@ -211,7 +211,7 @@ fn variant_types(v: &Map<String, Value>) -> Vec<String> {
 #[test]
 fn every_tool_carries_truthful_annotations() {
     let tools = list_tools();
-    assert_eq!(tools.len(), 4, "four tools expected");
+    assert_eq!(tools.len(), 5, "five tools expected");
     for t in &tools {
         let o = t.as_object().expect("tool object");
         let name = o.get("name").and_then(|n| n.as_str()).unwrap_or("?");
@@ -259,6 +259,11 @@ fn every_tool_carries_truthful_annotations() {
                 assert!(!ro, "{name} mutates");
                 assert!(dest, "{name} is destructive");
                 assert!(!idem, "{name} is not idempotent");
+            }
+            "ocr" => {
+                assert!(ro, "{name} never writes desktop or files");
+                assert!(!dest, "{name} is not destructive");
+                assert!(!idem, "{name} arms and stops watchers");
             }
             other => panic!("unexpected tool {other}"),
         }
@@ -600,7 +605,7 @@ fn p2a_output_schemas_match_frozen_fixture() {
             names
         },
         ["do", "elements", "list_windows", "screenshot"],
-        "fixture must pin exactly the four lite tools"
+        "fixture must pin exactly the four P2a tools"
     );
     let tools = list_tools();
     for (name, want) in frozen {
@@ -661,13 +666,14 @@ fn no_description_documents_a_code_that_never_existed() {
     }
 }
 
-const TOOL_BUDGETS: [(&str, usize); 4] = [
+const TOOL_BUDGETS: [(&str, usize); 5] = [
     ("screenshot", 4000),
     ("list_windows", 1400),
     ("do", 6000),
     ("elements", 3200),
+    ("ocr", 3200),
 ];
-const BUDGET_SUM: usize = 10100;
+const BUDGET_SUM: usize = 12800;
 
 fn tool_const(name: &str) -> String {
     let src = std::fs::read_to_string(
@@ -709,7 +715,7 @@ fn tool_consts_fit_their_byte_budgets() {
     }
     assert!(
         sum <= BUDGET_SUM,
-        "the seven consts total {sum} bytes, over the {BUDGET_SUM}-byte surface budget"
+        "the tool schema consts total {sum} bytes, over the {BUDGET_SUM}-byte surface budget"
     );
     println!("BUDGET_OK sum={sum}");
 }
@@ -737,7 +743,7 @@ fn the_lite_surface_keeps_the_load_bearing_claims() {
     );
     let list = s.call(2, "tools/list", serde_json::json!({}));
     let tools = list["tools"].as_array().expect("tools/list tools").clone();
-    assert_eq!(tools.len(), 4, "four lite tools expected");
+    assert_eq!(tools.len(), 5, "five lite tools expected");
     let do_desc = tools
         .iter()
         .find(|t| t["name"] == "do")
@@ -804,4 +810,62 @@ fn the_fingerprint_prose_names_the_fingerprint() {
         do_desc.contains("expect_fp"),
         "do description must name expect_fp, got: {do_desc}"
     );
+}
+
+#[test]
+fn ocr_schema_declares_actions_and_limits() {
+    let tools = list_tools();
+    let t = tool(&tools, "ocr");
+    let schema = input_schema(t);
+    let action = &schema["properties"]["action"];
+    let kinds: Vec<&str> = action["enum"]
+        .as_array()
+        .expect("ocr action enum")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert_eq!(
+        kinds,
+        vec!["read", "watch", "latest", "wait_for", "stop", "list"],
+        "ocr must declare exactly the six actions"
+    );
+    assert_eq!(action.get("default"), Some(&Value::from("read")));
+    for key in [
+        "target",
+        "window",
+        "region",
+        "language",
+        "id",
+        "interval_ms",
+        "ring_size",
+        "timeout_ms",
+        "since_seq",
+    ] {
+        assert!(
+            schema["properties"].get(key).is_some(),
+            "ocr schema needs {key}"
+        );
+    }
+    assert_eq!(
+        schema["properties"]["interval_ms"].get("minimum"),
+        Some(&Value::from(100))
+    );
+    assert_eq!(
+        schema["properties"]["ring_size"].get("maximum"),
+        Some(&Value::from(64))
+    );
+    assert_eq!(
+        schema.get("additionalProperties"),
+        Some(&Value::from(false))
+    );
+    let out = t["outputSchema"]["properties"]
+        .as_object()
+        .expect("ocr output properties");
+    for key in [
+        "ok", "action", "backend", "engine", "source", "watcher", "watchers", "result",
+    ] {
+        assert!(out.contains_key(key), "ocr output schema needs {key}");
+    }
+    let desc = t["description"].as_str().expect("ocr description");
+    assert!(desc.matches('.').count() == 1 && desc.ends_with('.'));
 }

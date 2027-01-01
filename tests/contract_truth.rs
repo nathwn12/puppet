@@ -222,7 +222,7 @@ fn tool_lines_match_tools_list() {
         claimed, wire,
         "TOOL_LINES must name exactly the tools tools/list serves"
     );
-    assert_eq!(claimed.len(), 4, "four tools expected");
+    assert_eq!(claimed.len(), 5, "five tools expected");
 }
 
 #[test]

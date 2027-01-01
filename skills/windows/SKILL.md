@@ -36,7 +36,8 @@ description: Target and drive Windows windows without stealing focus, moving the
 
 ## Tools and coordinates (summary)
 
-- Tools: `list_windows`, `elements`, `screenshot`, `do`. `list_windows` is read-only and never changes focus.
+- Tools: `list_windows`, `elements`, `screenshot`, `do`, `ocr`. `list_windows` is read-only and never changes focus.
+- `ocr` reads a locked window (PrintWindow, no activation) or explicit region with native Windows OCR, and arms per-target watchers only via `action:"watch"` (frame-hash skip, bounded ring, no disk/model downloads). `read|watch|latest|wait_for|stop|list`; typed `ocr_unavailable`/`ocr_language`/`ocr_timeout`.
 - Coordinates: under a target, `x`/`y` are client-area physical pixels; without a target they are virtual-desktop screen pixels. Rects from `elements` and `list_windows` are always screen pixels.
 - `do` runs an ordered `actions[]` batch against one target via UIA patterns first, then `PostMessage`/`SendMessage`; per-action `ok`, never aborts the rest. `dry_run=true` validates exactly like the live call (every policy refusal included) but posts nothing. Element `invoke`/`click` resolution searches only the first elements page (offset 0, 200-entry cap); a control past it reports `not-found`.
 - Undeclared verbs (`move`, `resize`) refuse with `unsupported_verb`; use `move_window`/`resize_window`.
@@ -44,4 +45,4 @@ description: Target and drive Windows windows without stealing focus, moving the
 
 ## Error codes you will see
 
-`no_foreground_policy`, `no_cursor_policy`, `target_required`, `ambiguous_target`, `target_gone`, `background_unavailable`, plus capture/input codes (`capture_failed`, `empty_crop`, `bad_coordinates`, etc.).
+`no_foreground_policy`, `no_cursor_policy`, `target_required`, `ambiguous_target`, `target_gone`, `background_unavailable`, `ocr_unavailable`, `ocr_language`, `ocr_timeout`, plus capture/input codes (`capture_failed`, `empty_crop`, `bad_coordinates`, etc.).

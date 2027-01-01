@@ -5,7 +5,7 @@ import process from 'node:process';
 
 const FORBIDDEN_ROOT = ['oneOf', 'anyOf', 'allOf', 'enum', 'const', 'not'];
 const MODERN_META = { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } };
-const WANT_TOOLS = ['list_windows', 'elements', 'screenshot', 'do'];
+const WANT_TOOLS = ['list_windows', 'elements', 'screenshot', 'do', 'ocr'];
 
 function parseArgs(argv) {
   const opts = { json: false, timeout: 20000 };

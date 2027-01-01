@@ -1,8 +1,9 @@
-pub const TOOL_LINES: [(&str, &str); 4] = [
+pub const TOOL_LINES: [(&str, &str); 5] = [
     ("list_windows", "visible top-level windows (hwnd/pid/exe/title/rects/dpi); never changes focus"),
     ("elements", "structured UI elements for one locked window; each entry carries ref and fp"),
     ("screenshot", "window or region capture (jpeg by default) with a compact coordinate map; never activates the window"),
     ("do", "lite batch (invoke/click/type/key/set_value/move_window/resize_window/wait_for) against one locked target"),
+    ("ocr", "native Windows OCR read or explicitly armed per-window watcher (read/watch/latest/wait_for/stop/list); no activation, no disk writes, bounded in-memory ring"),
 ];
 
 pub const COORD_RULE: &str = "do x/y under a target are client pixels, except move_window/resize_window, which take screen pixels; elements and list_windows rects are screen pixels; a screenshot pixel maps with screen_x = source.x + round((img_x + 0.5) * source.w / image.w) and the same for y";
@@ -28,6 +29,9 @@ pub const ERROR_CODES: &[&str] = &[
     "internal",
     "no_cursor_policy",
     "no_foreground_policy",
+    "ocr_language",
+    "ocr_timeout",
+    "ocr_unavailable",
     "offscreen_element",
     "quality_clamped",
     "quality_ignored",
@@ -106,8 +110,16 @@ pub const LIMITS: &[(&str, &str)] = &[
         "elevation",
         "an elevated target cannot be driven: the refusal is typed and the server never elevates itself",
     ),
+    (
+        "ocr_capture",
+        "OCR reads only a locked window via PrintWindow with no foreground crop fallback, or an explicit desktop region; it never activates the window, writes disk, or downloads models, and per-window watchers exist only after ocr action watch with a bounded in-memory ring",
+    ),
+    (
+        "ocr_language",
+        "an explicit ocr language must be installed; omitted language uses user profile languages and falls back to the first installed recognizer, with absence reported as ocr_unavailable and deadlines as ocr_timeout",
+    ),
 ];
 
 pub fn instructions() -> String {
-    "puppet desktop-control MCP (Windows). Lock one target window per call, revalidated before every action; no focus steal, no pointer move, no clipboard write, and no foreground fallback; the pointer is never in the pixels.\nCoordinates: do x/y under a target are client pixels, except move_window/resize_window, which take screen pixels; elements and list_windows rects are screen pixels; a screenshot pixel maps with screen_x = source.x + round((img_x + 0.5) * source.w / image.w) and the same for y.".to_string()
+    "puppet desktop-control MCP (Windows). Lock one target window per call, revalidated before every action; no focus steal, no pointer move, no clipboard write, and no foreground fallback; the pointer is never in the pixels. Native OCR reads a locked window or explicit region only on request; watchers arm only via ocr action watch and never use disk or model downloads.\nCoordinates: do x/y under a target are client pixels, except move_window/resize_window, which take screen pixels; elements and list_windows rects are screen pixels; a screenshot pixel maps with screen_x = source.x + round((img_x + 0.5) * source.w / image.w) and the same for y.".to_string()
 }

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added the fifth MCP tool `ocr` backed by native Windows.Media.Ocr: `read` (PrintWindow capture for a locked window or explicit region, no activation, no foreground fallback), explicitly armed per-target `watch` threads with frame-hash skip, bounded in-memory rings, one lazy shared OCR worker, `latest`, cancellable `wait_for`, `stop`, and `list`. Engine language defaults to user profile languages with first-installed fallback; typed `ocr_unavailable`, `ocr_language`, and `ocr_timeout` errors; no disk writes or model downloads. Schemas, claims, conformance scripts, docs, and focused unit/contract tests updated; existing four tools unchanged.
+- Build/CI/footprint: added the `ci` Cargo test profile and moved the CI test and advisory jobs plus conformance to `target/ci`, raised local Cargo parallelism to 16 jobs, and set the dist profile to `opt-level = "z"` with symbol stripping (measured dist `puppet.exe` 1,491,968 bytes with OCR on this host).
 - Comment/doc purge: stripped prose comments (workflows, TOML, Rust; safety/mirror warnings and the Cargo panic-unwind note kept), trimmed README/PUBLISHING, thinned this changelog, and made the CI GitHub Release job upsert the rolling `latest` release (latest commit/date body) instead of one release per version tag. npm version tags unchanged.
 - Docs: refreshed the locally measured dist binary size to 1,459,200 bytes after the dist profile rebuild (footprint measurement only; no runtime change).
 

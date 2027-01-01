@@ -4,14 +4,14 @@
 
 <h1 align="center">Puppet Flash</h1>
 
-<p align="center"><strong>Drive Windows apps background-first with four MCP tools that leave your pointer and focus alone.</strong></p>
+<p align="center"><strong>Drive Windows apps background-first with five MCP tools that leave your pointer and focus alone.</strong></p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/puppet-mcp"><img src="https://img.shields.io/npm/v/puppet-mcp" alt="npm version" /></a>
   <a href="https://github.com/nathwn12/puppet/actions/workflows/ci.yml"><img src="https://github.com/nathwn12/puppet/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <img src="https://img.shields.io/badge/language-Rust-dea584?logo=rust&logoColor=white" alt="Rust" />
   <img src="https://img.shields.io/badge/platform-windows--64bit-2b3137?logo=windows&logoColor=white" alt="Platform" />
-  <img src="https://img.shields.io/badge/tools-4-brightgreen" alt="4 tools" />
+  <img src="https://img.shields.io/badge/tools-5-brightgreen" alt="5 tools" />
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT" />
 </p>
 
@@ -34,16 +34,17 @@ npx -y puppet-mcp --doctor   # launcher reports the pin without fetching the eng
 | Coordinate clicks break when the UI shifts | **Guarded element actions** — every element carries a fingerprint (`expect_fp`); a stale ref refuses with a typed error instead of clicking the wrong thing |
 | Screenshots that show your cursor and steal the foreground | **Evidence without activation** — `PrintWindow` capture, pointer never in the pixels, even for occluded windows |
 
-Four tools: `list_windows`, `elements`, `screenshot`, and `do` — see [Tools](#tools) below.
+Five tools: `list_windows`, `elements`, `screenshot`, `do`, and `ocr` — see [Tools](#tools) below.
 
 ## Tools
 
-Four tools, each with an input and output schema:
+Five tools, each with an input and output schema:
 
 - `list_windows` - visible top-level windows with hwnd, pid, exe, title, rects, and dpi. Read-only.
 - `elements` - structured UI elements for one locked window, each with a ref and fingerprint (`fp`) for guarded actions. Optional `role`, `name`, `visible` and `region` filters page the filtered sequence over the unfiltered walk cache. Zero pixels, no focus change.
 - `screenshot` - one window or a screen region as jpeg (quality 80, max 800 px by default, hard cap 1280 px; jpeg is the parity default, explicit png is opt-in at about 31% more) with a compact coordinate map. Optional `element`+`expect_fp` crops to one control and refuses a stale or offscreen one with a typed error. No activation; the pointer is never in the pixels.
 - `do` - an ordered batch of lite actions against one locked target: `invoke`, `click`, `type`, `key`, `set_value`, `move_window`, `resize_window`, `wait_for`. Element actions require `expect_fp`; a stale fingerprint refuses with `stale_ref`. `set_value` is in the schema but always refuses with `background_unavailable` naming the element. Its UIA provider may take the foreground. `type` on an element refuses the same way. Optional `compact:true` returns a short confirmation per action and leaves the default output unchanged.
+- `ocr` - native Windows OCR with actions `read`, `watch`, `latest`, `wait_for`, `stop`, and `list`. `read` captures one locked window through `PrintWindow` (or an explicit desktop region) without activating it, then returns text, lines, words, and frame hash. A watcher exists only after an explicit `watch` against one target: each watcher polls that window, skips identical frame hashes, and feeds OCR through one shared worker into a bounded in-memory ring; `latest`, `wait_for`, `stop`, and `list` query or disarm it. Language defaults to the user profile languages and falls back to the first installed recognizer; an explicit uninstalled language refuses with `ocr_language`, missing OCR support with `ocr_unavailable`, and recognition or wait deadlines with `ocr_timeout`. No foreground fallback, no disk writes, no model downloads, and no whole-desktop loop.
 
 Nothing falls back to the foreground window. The pointer never moves, the owner window never activates, and the clipboard is never touched.
 
@@ -110,6 +111,7 @@ No flag serves MCP over stdio. The launcher also takes `--doctor`, `--print-mani
 | `PUPPET_ENGINE_CACHE` | the engine's own leaf under the per-user cache | Absolute cache directory for the pinned binary. |
 | `PUPPET_UIA_TIMEOUT_MS` | `5000` | Deadline for one bounded UIA operation, clamped to 50..120000. |
 | `PUPPET_CAPTURE_TIMEOUT_MS` | `10000` | Deadline for one `PrintWindow` capture, clamped to 50..120000. |
+| `PUPPET_OCR_TIMEOUT_MS` | `15000` | Deadline for one native OCR recognition, clamped to 50..120000. |
 
 Raise the UIA deadline for a slow target. Add this to the `puppet` entry from Install, or pass `--env PUPPET_UIA_TIMEOUT_MS=15000` to `opencode mcp add`:
 
@@ -140,6 +142,8 @@ Migrations:
 - An MCP client that speaks stdio.
 - The first run provisions the pinned server from the bundled runtime zip and verifies its sha256. It installs nothing system-wide.
 - The server cannot drive an elevated window, reach a UAC prompt, or restore a minimized one; each is a typed error.
+- Native OCR uses the OCR language packs already installed in Windows; it never downloads models. With no recognizer installed, `ocr` returns `ocr_unavailable`.
+- Measured dist `puppet.exe` footprint with the OCR tool (LTO, size optimization, symbol stripping): 1,491,968 bytes.
 
 Windows support is stated at the top of this file; see the [guide](https://github.com/nathwn12/puppet/blob/main/docs/GUIDE.md) for the tool contract. Development, the test gate and the release lane live in [CONTRIBUTING](https://github.com/nathwn12/puppet/blob/main/CONTRIBUTING.md).
 

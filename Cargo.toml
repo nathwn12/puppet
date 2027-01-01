@@ -37,7 +37,13 @@ windows = { version = "0.101", features = [
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant",
+  "Win32_System_WinRT",
   "Win32_UI_Shell_PropertiesSystem",
+  "Foundation",
+  "Globalization",
+  "Graphics_Imaging",
+  "Media_Ocr",
+  "Storage_Streams",
 ] }
 
 [features]
@@ -59,6 +65,14 @@ opt-level = 0
 [profile.test]
 inherits = "dev"
 
+[profile.ci]
+inherits = "dev"
+debug = 0
+incremental = false
+opt-level = 1
+codegen-units = 16
+panic = "unwind"
+
 # panic must stay "unwind": serve.rs catch_unwind turns a tool panic into
 # JSON-RPC -32603 for that call; panic="abort" would kill the server instead.
 [profile.release]
@@ -75,7 +89,7 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 incremental = false
-opt-level = "s"
-strip = false
+opt-level = "z"
+strip = "symbols"
 debug = 0
 panic = "unwind"

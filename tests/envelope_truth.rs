@@ -104,12 +104,12 @@ fn list_tools() -> Vec<Value> {
 #[test]
 fn tools_list_every_tool_has_real_output_schema() {
     let tools = list_tools();
-    assert_eq!(tools.len(), 4, "four tools expected, got: {tools:?}");
+    assert_eq!(tools.len(), 5, "five tools expected, got: {tools:?}");
     let names: Vec<&str> = tools
         .iter()
         .filter_map(|t| t.get("name").and_then(|n| n.as_str()))
         .collect();
-    for want in ["screenshot", "list_windows", "do", "elements"] {
+    for want in ["screenshot", "list_windows", "do", "elements", "ocr"] {
         assert!(
             names.contains(&want),
             "tools/list must contain {want}, got: {names:?}"
@@ -535,6 +535,31 @@ fn payload_conforms_to_own_output_schema() {
         );
     }
     assert_conforms(&schemas, &mut coverage, "do", &r, "do posted-key refusal");
+
+    let r = s.result(next_id(), "ocr", serde_json::json!({"action": "list"}));
+    assert_eq!(
+        r.get("isError"),
+        Some(&Value::from(false)),
+        "ocr list must succeed without touching the desktop, got: {r}"
+    );
+    {
+        let sc = r.get("structuredContent").expect("structuredContent");
+        assert_eq!(sc.get("action"), Some(&Value::from("list")));
+        assert!(sc.get("watchers").and_then(|v| v.as_array()).is_some());
+    }
+    assert_conforms(&schemas, &mut coverage, "ocr", &r, "ocr list");
+
+    let r = s.result(
+        next_id(),
+        "ocr",
+        serde_json::json!({"action": "read", "target": {"titleContains": "NoSuchWindowXYZ12345"}}),
+    );
+    assert_eq!(
+        r.get("isError"),
+        Some(&Value::from(true)),
+        "ocr read of an unknown target must be a typed refusal, got: {r}"
+    );
+    assert_conforms(&schemas, &mut coverage, "ocr", &r, "ocr unknown target");
 
     let ambig = "env-conform-ambig";
     kill_stale_conformance_fixtures(ambig);

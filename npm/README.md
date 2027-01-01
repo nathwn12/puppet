@@ -4,7 +4,7 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/puppet-mcp"><img src="https://img.shields.io/npm/v/puppet-mcp" alt="npm version" /></a>
   <img src="https://img.shields.io/badge/platform-windows%20x64-blue" alt="Windows x64" />
-  <img src="https://img.shields.io/badge/tools-4-brightgreen" alt="4 tools" />
+  <img src="https://img.shields.io/badge/tools-5-brightgreen" alt="5 tools" />
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT licence" />
 </p>
 
@@ -50,7 +50,7 @@ This package is a dependency-free Node launcher plus a pinned server manifest an
 
 ## Tools
 
-Four tools over one stdio connection: `list_windows`, `elements`, `screenshot`, `do`. The count is the four `TOOL_*` schemas registered by `src/serve.rs`.
+Five tools over one stdio connection: `list_windows`, `elements`, `screenshot`, `do`, and `ocr`. The count is the five `TOOL_*` schemas registered by `src/serve.rs`. `ocr` reads a locked window or explicit region with native Windows OCR and supports explicitly armed per-window watchers (`read`, `watch`, `latest`, `wait_for`, `stop`, `list`) with a bounded in-memory ring, typed `ocr_unavailable`/`ocr_language`/`ocr_timeout` errors, no disk writes, no model downloads, and no foreground fallback.
 
 ## Requirements
 

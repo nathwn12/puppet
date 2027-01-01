@@ -1,6 +1,6 @@
 # Puppet Flash guide
 
-Depth for the four tools: how a call is provisioned and locked, every option, every
+Depth for the five tools: how a call is provisioned and locked, every option, every
 argument and return shape, the `do` burst, and what the desktop refuses to give up.
 
 For install, see [the README](../README.md).
@@ -109,6 +109,8 @@ message coordinates are signed 16-bit, so anything outside `-32768..32767` is re
 | Element `text` (detail) | 4000 chars, `text_truncated` flag |
 | Tool calls in flight | 8 (`-32603 Server busy` past that) |
 | `elements` walk depth | 1..32, default 8 |
+| Armed `ocr` watchers | 16 at most; each needs an explicit `watch` |
+| Per-watcher OCR ring | 1..64 records (default 8); text caps at 65,536 chars |
 
 Concurrency: 4 workers; only the mutating tool (`do`) serializes on a shared
 input lock, so a `screenshot` can run while a `do` action waits. Long sleeps never block
@@ -147,6 +149,7 @@ gets `-32603 Server busy` immediately — it is refused, not queued.
 | `PUPPET_LIVE_DESKTOP` | unset | `1` enables the live-gated integration tests (`timeout_bound`, and the live halves of the element tests). Development only; the suite skips them cleanly without it. |
 | `PUPPET_UIA_TIMEOUT_MS` | `5000` | Deadline for one bounded UIA operation (`elements` walk, `invoke`/`set_value` activation). Clamped to `50..120000`. Exceeding it returns `uia_timeout`. |
 | `PUPPET_CAPTURE_TIMEOUT_MS` | `10000` | Deadline for one `PrintWindow` capture. Clamped to `50..120000`. Exceeding it returns `capture_timeout`. |
+| `PUPPET_OCR_TIMEOUT_MS` | `15000` | Deadline for one native OCR recognition or engine probe. Clamped to `50..120000`. Exceeding it returns `ocr_timeout`. |
 
 Test-only knobs, never needed to use the server: `PUPPET_TEST_BURST_BUDGET_MS` can
 only shorten the `do` budget (clamped to 500 ms..300 s, `src/burst.rs`), and
@@ -160,7 +163,7 @@ Tool-level defaults live with each tool below.
 
 ## Every tool
 
-All four are declared in `src/schemas.rs` with a real `outputSchema`; the tool descriptions
+All five are declared in `src/schemas.rs` with a real `outputSchema`; the tool descriptions
 are the contract.
 
 ### `screenshot`
@@ -337,6 +340,66 @@ filters?, matched?, foregroundUnchanged, cursorUnchanged }`. Each entry is
 { "target": { "exe": "notepad.exe" }, "detail": false }
 ```
 
+### `ocr`
+
+Native Windows OCR (`Windows.Media.Ocr`) for one locked window or an explicit desktop
+region. The engine is lazy: the server starts no OCR worker until the first `read`,
+`watch`, or language probe, and `list`/`latest`/`stop` never start it.
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `action` | `"read"` | `read`, `watch`, `latest`, `wait_for`, `stop`, or `list`. Unknown actions refuse with `bad_action`. |
+| `target` | `null` | Selector object or string, same target lock as the other tools. |
+| `window` | `null` | Selector string; `target` wins over `window`. |
+| `region` | `null` | `[left,top,right,bottom]` in screen px. For a window, it crops the locked `PrintWindow` capture; without a target it grabs that explicit desktop region with GDI. |
+| `language` | `null` | Optional BCP-47 language tag. Must match an installed recognizer. Omitted/null uses the user profile languages and falls back to the first installed recognizer. |
+| `id` | `null` | Watcher id returned by `watch`; required by `latest`, `wait_for`, and `stop`. |
+| `interval_ms` | `1000` | Watcher capture interval, 100..60000. |
+| `ring_size` | `8` | Per-watcher result ring capacity, 1..64. |
+| `timeout_ms` | `5000` | `wait_for` deadline, 0..300000. |
+| `since_seq` | `null` | `wait_for` baseline; omitted waits for the next result after the current watcher sequence. Explicit `0` returns the first available result or waits for it. |
+
+Actions:
+
+- `read` captures one locked window with `PrintWindow` (never `allow_crop_fallback`, never
+  activation) or an explicit desktop region, hashes the pixels, runs OCR on the single
+  shared worker, and returns `{ ok, action, backend, engine, source, frame_hash, text,
+  lines, text_angle, truncated, width, height, captured_ms, foregroundUnchanged,
+  cursorUnchanged }`. `lines[]` carries `{ text, words: [{ text, rect: [x,y,w,h] }] }`;
+  `rect` is in the OCR input image space. The image is downscaled uniformly only when it
+  exceeds the engine's `max_image_dimension`.
+- `watch` requires `target`/`window` (per-target only), probes the language/engine first so
+  absence is a typed error at arm time, and returns a watcher summary with `id`. Its
+  detached thread revalidates the lock and captures at `interval_ms`, hashes each frame,
+  and **skips OCR when the hash matches the last recognized frame** (`skipped_frames`
+  reports the skips; `frames_seen`, `ocr_runs`, `seq`, `ring_len` are in the summary).
+  A capture or OCR failure stops the watcher with `status:"error"` and the typed `error`.
+- `latest` returns `{ watcher, available, result }` where `result` is the newest ring
+  record or `null`.
+- `wait_for` blocks until a ring record with `seq > since_seq` (default: current `seq`)
+  arrives, then returns `{ watcher, result, available:true, waited_ms }`. It is cancellable,
+  returns a stopped watcher's error, and times out with `ocr_timeout`.
+- `stop` disarms and removes the watcher, returning `{ stopped:true, watcher }`.
+- `list` returns `{ watchers, count }` sorted by watcher creation order.
+
+**Returns** the shapes above (plus `ok:true` and `action` on every success). Limits:
+at most 16 watchers, ring 1..64, one OCR worker, no default watcher, no whole-desktop loop,
+no disk cache or writes, and no model downloads. The native OCR engine is the Windows OS
+component; text and word geometry stay in memory and are not logged to disk.
+
+Errors are typed: `ocr_unavailable` (native API/engine or any installed language is
+absent, or recognition infrastructure fails), `ocr_language` (an explicit language is
+malformed, too long, or not installed; the message lists available tags), `ocr_timeout`
+(recognition, engine probe, or `wait_for` deadline), plus existing `bad_action`,
+`target_required`, `bad_region`, `empty_crop`, and capture/target errors. Unknown
+arguments are validation errors; a typo in `action` is `bad_action`. Default language
+fallback: user profile languages first, then the first installed recognizer; absence is
+reported, never downloaded.
+
+```json
+{ "target": { "titleContains": "Untitled - Notepad" } }
+```
+
 ## The `do` burst
 
 ### Actions
@@ -470,6 +533,9 @@ Notes that keep the actions honest:
 | `capture_timeout` | A `PrintWindow` capture did not return within 10 s: the target's UI thread is not responding. | Retry, or capture the desktop instead. |
 | `cancelled` | The call was cancelled while a UIA or capture helper was still running. | The helper returns promptly with delivered unknown and effect unverified; re-issue the call if still needed. |
 | `bad_out` | `screenshot` `out` is relative, or names an existing file without `overwrite:true`. | Pass an absolute path; set `overwrite:true` only when replacing that file is intended. |
+| `ocr_unavailable` | Native Windows OCR or any installed recognizer language is absent, or recognition infrastructure fails. | Install a Windows OCR language pack; never expects a model download. |
+| `ocr_language` | Requested `ocr` language is malformed or not installed. | Use one of the available tags in the error, or omit `language` for profile languages with first-installed fallback. |
+| `ocr_timeout` | OCR recognition, engine probe, or `wait_for` exceeded its deadline. | Retry, inspect `latest`/`list`, or raise `PUPPET_OCR_TIMEOUT_MS` (recognition) or `timeout_ms` (`wait_for`). |
 
 `-32603 Server busy` means more than 8 tool calls were in flight; the ninth is refused, not
 queued.

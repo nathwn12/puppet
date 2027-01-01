@@ -1,5 +1,5 @@
 use crate::burst::do_burst;
-use crate::schemas::{TOOL_DO, TOOL_ELEMENTS, TOOL_LIST_WINDOWS, TOOL_SCREENSHOT};
+use crate::schemas::{TOOL_DO, TOOL_ELEMENTS, TOOL_LIST_WINDOWS, TOOL_OCR, TOOL_SCREENSHOT};
 use crate::screen::{dispatch_screenshot, ShotArgs};
 use crate::shot::{compact_entry, element_model_filtered, elements_object};
 use crate::{
@@ -118,7 +118,7 @@ fn init_result(params: &Value) -> String {
 }
 
 fn tools_list_result() -> String {
-    format!("{{\"tools\":[{TOOL_LIST_WINDOWS},{TOOL_ELEMENTS},{TOOL_SCREENSHOT},{TOOL_DO}]}}")
+    format!("{{\"tools\":[{TOOL_LIST_WINDOWS},{TOOL_ELEMENTS},{TOOL_SCREENSHOT},{TOOL_DO},{TOOL_OCR}]}}")
 }
 
 fn discover_result() -> String {
@@ -477,6 +477,51 @@ fn call_do(args: &Map<String, Value>) -> String {
     })
 }
 
+fn call_ocr(args: &Map<String, Value>) -> String {
+    let mut errs = Vec::new();
+    check_no_extra(
+        args,
+        &mut errs,
+        &[
+            "action",
+            "target",
+            "window",
+            "region",
+            "language",
+            "id",
+            "interval_ms",
+            "ring_size",
+            "timeout_ms",
+            "since_seq",
+        ],
+    );
+    let action = req_str(args, &mut errs, "action", "read");
+    let target = opt_target(args, &mut errs);
+    let window = opt_str(args, &mut errs, "window");
+    let region = opt_region(args, &mut errs);
+    let language = opt_str(args, &mut errs, "language");
+    let id = opt_str(args, &mut errs, "id");
+    let interval_ms = req_int(args, &mut errs, "interval_ms", 1000);
+    let ring_size = req_int(args, &mut errs, "ring_size", 8);
+    let timeout_ms = req_int(args, &mut errs, "timeout_ms", 5000);
+    let since_seq = opt_int(args, &mut errs, "since_seq");
+    if !errs.is_empty() {
+        return err_result_text(&verr_text("ocr", &errs));
+    }
+    crate::ocr::dispatch_ocr(&crate::ocr::OcrArgs {
+        action: action.unwrap(),
+        target: target.unwrap(),
+        window: window.unwrap(),
+        region: region.unwrap(),
+        language: language.unwrap(),
+        id: id.unwrap(),
+        interval_ms: interval_ms.unwrap(),
+        ring_size: ring_size.unwrap(),
+        timeout_ms: timeout_ms.unwrap(),
+        since_seq: since_seq.unwrap(),
+    })
+}
+
 fn opt_region(args: &Map<String, Value>, errs: &mut Vec<crate::VErr>) -> Option<Option<[i64; 4]>> {
     match args.get("region") {
         None | Some(Value::Null) => Some(None),
@@ -623,6 +668,7 @@ fn tools_call(params: &Value) -> String {
         "list_windows" => call_list_windows(&args),
         "do" => call_do(&args),
         "elements" => call_elements(&args),
+        "ocr" => call_ocr(&args),
         _ => err_result_text(&format!("Unknown tool: '{name}'")),
     }
 }
@@ -760,6 +806,10 @@ fn conform_tool_result(result: &str, tool: &str) -> String {
                 .or_insert(Value::from(0));
             sc.entry("focus_after".to_string())
                 .or_insert(Value::from(0));
+        }
+        "ocr" => {
+            sc.entry("action".to_string())
+                .or_insert(Value::from("unknown"));
         }
         _ => {}
     }
@@ -1520,7 +1570,7 @@ mod tests {
             ins.lines().count() <= 5,
             "instructions must be at most 5 lines: {ins:?}"
         );
-        for tool in ["screenshot", "list_windows", "do", "elements"] {
+        for tool in ["screenshot", "list_windows", "do", "elements", "ocr"] {
             assert!(ins.contains(tool), "instructions must name the {tool} tool");
         }
         assert!(
@@ -1639,6 +1689,44 @@ mod tests {
         assert!(
             note.contains("directly"),
             "region grabs must note the direct GDI rect path, got: {note}"
+        );
+    }
+
+    #[test]
+    fn ocr_rejects_unknown_arg_like_neighbours_and_types_bad_action() {
+        let s = call_ocr(&elements_args(&[("bogus", Value::from(1))]));
+        assert!(
+            s.contains("validation error for call[ocr]"),
+            "unknown arg must fail validation, got: {s}"
+        );
+        assert!(
+            s.contains("unexpected_keyword_argument"),
+            "unknown arg needs the shared extra-key type, got: {s}"
+        );
+        let s = call_ocr(&elements_args(&[("action", Value::from("reed"))]));
+        assert!(
+            s.contains("error: bad_action:"),
+            "unknown ocr action must be typed bad_action, got: {s}"
+        );
+    }
+
+    #[test]
+    fn ocr_read_dead_target_is_typed_target_gone_and_watch_needs_target() {
+        let s = call_ocr(&elements_args(&[
+            ("action", Value::from("read")),
+            ("target", serde_json::json!({"hwnd": 1})),
+        ]));
+        assert!(
+            s.contains("target_gone"),
+            "dead ocr read target must be target_gone, got: {s}"
+        );
+        let s = call_ocr(&elements_args(&[
+            ("action", Value::from("watch")),
+            ("region", serde_json::json!([0, 0, 64, 64])),
+        ]));
+        assert!(
+            s.contains("target_required"),
+            "region-only ocr watch must refuse with target_required, got: {s}"
         );
     }
 
@@ -2002,6 +2090,7 @@ mod tests {
             (crate::schemas::TOOL_SCREENSHOT, "screenshot"),
             (crate::schemas::TOOL_LIST_WINDOWS, "list_windows"),
             (crate::schemas::TOOL_DO, "do"),
+            (crate::schemas::TOOL_OCR, "ocr"),
         ] {
             let t: Value = serde_json::from_str(raw).expect("tool schema JSON");
             assert_eq!(t["name"], Value::from(name));

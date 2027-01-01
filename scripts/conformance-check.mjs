@@ -175,6 +175,9 @@ async function main() {
       { actions: [{ type: "click", x: 5, y: 5 }], dry_run: true },
       "do posted-key refusal", true);
 
+    await row("ocr", { action: "list" }, "ocr list");
+    await row("ocr", { action: "reed" }, "ocr bad action refusal", true);
+
     if (wins.length > 0 && Number.isInteger(wins[0]?.hwnd)) {
       await row("elements", { hwnd: wins[0].hwnd }, `elements on hwnd ${wins[0].hwnd}`);
     } else {

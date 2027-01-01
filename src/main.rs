@@ -1359,6 +1359,7 @@ pub mod dxgi;
 #[cfg(test)]
 pub mod fixture;
 pub mod gate;
+pub mod ocr;
 pub mod screen;
 pub mod serve;
 pub mod shot;

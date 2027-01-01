@@ -1,8 +1,8 @@
 {
   "name": "puppet-mcp",
   "version": "9.0.3",
-  "description": "A Windows desktop-control MCP server served over stdio by a pinned native engine.",
-  "keywords": ["opencode", "mcp", "mcp-server", "model-context-protocol", "desktop-automation", "windows-automation", "computer-use", "screenshot", "ai-agents", "windows", "rust", "desktop-control"],
+  "description": "A Windows desktop-control and native-OCR MCP server served over stdio by a pinned native engine.",
+  "keywords": ["opencode", "mcp", "mcp-server", "model-context-protocol", "desktop-automation", "windows-automation", "computer-use", "screenshot", "ocr", "ai-agents", "windows", "rust", "desktop-control"],
   "license": "MIT",
   "repository": {
     "type": "git",

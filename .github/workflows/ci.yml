@@ -166,12 +166,12 @@ jobs:
           cache-on-failure: true
       - name: test (blocking; display-dependent tests filtered)
         if: steps.scope.outputs.code == 'true'
-        run: cargo test --release --locked -- --skip shot::tests::live_ --skip burst::tests::live_ --skip target::tests::live_ --skip serve::tests::elements_live_
+        run: cargo test --profile ci --locked -- --skip shot::tests::live_ --skip burst::tests::live_ --skip target::tests::live_ --skip serve::tests::elements_live_
       - name: conformance (MCP protocol revision 2026-07-28)
         if: steps.scope.outputs.code == 'true'
         shell: bash
         run: |
-          node scripts/mcp-conformance.mjs --bin target/release/puppet.exe
+          node scripts/mcp-conformance.mjs --bin target/ci/puppet.exe
 
   build:
     name: build
@@ -219,9 +219,9 @@ jobs:
         env:
           PUPPET_LIVE_DESKTOP: '1'
         run: |
-          cargo test --release --locked --bin puppet live_
-          cargo test --release --locked --bin puppet elements_live_
-          cargo test --release --locked --test fixture_caps --test no_steal --test p3b_elements --test p3c_perception --test p4a_monitor --test p4b_input --test p4c_patterns --test timeout_bound
+          cargo test --profile ci --locked --bin puppet live_
+          cargo test --profile ci --locked --bin puppet elements_live_
+          cargo test --profile ci --locked --test fixture_caps --test no_steal --test p3b_elements --test p3c_perception --test p4a_monitor --test p4b_input --test p4c_patterns --test timeout_bound
       - name: report
         if: always()
         shell: bash
@@ -230,7 +230,7 @@ jobs:
         run: |
           {
             echo "### Advisory env-dependent suites"
-            echo "PUPPET_LIVE_DESKTOP=1 cargo test --release --locked --bin puppet live_ (+ elements_live_ and env-gated integration suites)"
+            echo "PUPPET_LIVE_DESKTOP=1 cargo test --profile ci --locked --bin puppet live_ (+ elements_live_ and env-gated integration suites)"
             echo "Result: $RESULT"
           } >> "$GITHUB_STEP_SUMMARY"
 

@@ -199,7 +199,7 @@ fn tool<'a>(tools: &'a [Value], name: &str) -> &'a serde_json::Map<String, Value
 fn every_acting_tool_declares_target_and_the_gate_flags() {
     let mut s = Session::spawn();
     let tools = s.list_tools();
-    for name in ["screenshot", "elements", "do"] {
+    for name in ["screenshot", "elements", "do", "ocr"] {
         let schema = tool(&tools, name)["inputSchema"].clone();
         let props = schema["properties"].as_object().expect("properties");
         assert!(
